@@ -103,12 +103,18 @@ VIEW_KEYWORDS = {"system-view", "configure", "disable", "quit", "return", "end",
 
 
 def split_commands(command: str) -> list[str]:
-    """把一行拆成多条命令（`;` 或换行分隔），并去掉输出过滤管道。"""
+    """把一行拆成多条命令（`;` 或换行分隔），保留每条命令里的输出过滤管道。
+
+    `display current-configuration | include ssh` 里的 `| include ssh` 必须随命令
+    一起下发——它是华为/H3C/Cisco 通用的**回显过滤**，删掉后设备返回几百行配置，
+    被 truncate() 截断，模型拿不到想要的片段只会反复重发（实测空转）。
+
+    风险分级不受影响：classify_one 只看命令的第一个词（display/show/undo…），
+    管道后的过滤词不参与裁决。注意拆分只认 `;` 与换行，不认 `|`。
+    """
     parts = []
     for raw in re.split(r"[;\r\n]+", command or ""):
-        # `display current-configuration | include ssh` 里的管道只影响回显，不影响风险
-        head = raw.split("|")[0]
-        head = re.sub(r"\s+", " ", head).strip()
+        head = re.sub(r"\s+", " ", raw).strip()
         if head:
             parts.append(head)
     return parts
@@ -132,7 +138,20 @@ def _first_keyword(words: list[str]) -> str:
 # 注意 MCP 服务端是独立子进程，所以在 lab_run_agent 里要设环境变量
 # NETWORKCLAW_LAB_MODE=1（由 mcp_tools/client.py 透传给子进程），
 # 光在父进程调 set_experiment_mode 对服务端无效。
-_EXPERIMENT_MODE = os.environ.get("NETWORKCLAW_LAB_MODE", "") not in ("", "0", "false")
+#
+# 实验模式会把 undo/no 从 block 降级为 confirm——这是**降低安全级别**的开关，
+# 所以必须 fail-safe：只有明确的真值（1/true/yes/on，大小写不敏感）才开启。
+# 旧写法 `not in ("", "0", "false")` 会把 "False"/"FALSE"/"off"/"no"/"ture"
+# 全当成开启，用户以为关着实际硬闸已被降级，静默绕过 block 拦截。
+_TRUE_FLAGS = {"1", "true", "yes", "on"}
+
+
+def _env_flag(name: str) -> bool:
+    """解析布尔环境变量：白名单真值，其余（含拼写错误）一律关闭。"""
+    return os.environ.get(name, "").strip().lower() in _TRUE_FLAGS
+
+
+_EXPERIMENT_MODE = _env_flag("NETWORKCLAW_LAB_MODE")
 
 
 def set_experiment_mode(on: bool) -> None:

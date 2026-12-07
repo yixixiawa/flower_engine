@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from core.agent import run_agent
+from core.agent import SessionDrifted, run_agent
 from core.conversation_service import ConversationService
 from core.llama_start import find_mmproj, is_server_running, mmproj_hint
 from core.llm_client import ChatResult, ProviderError, set_stats_hook
@@ -56,7 +56,7 @@ from core.providers import (
 )
 from core.rag import ask as rag_ask
 from core.rag import build_index as build_knowledge_index
-from core.template_search import build_index as build_template_index
+from core.stream_throttle import StreamThrottle
 from core.vision import describe_images, vision_status
 from gui.command_dispatcher import CommandDispatcher
 from gui.service_coordinator import ServiceCoordinator
@@ -131,6 +131,18 @@ class AgentWorker(QThread):
         self.booted = False
         self._stop_requested = False
         self._confirmation_waiters: dict[str, asyncio.Future] = {}
+        # 流式片段节流：模型 token 逐片段回调，若每片段都 emit 一个信号，GUI 主线程
+        # 渲染卡顿时跨线程事件队列会堆积成百上千条（打字机滞后、事件泵高负载）。
+        # 节流器把信号量从「与 token 数成正比」压到「与时间成正比」（50ms 一条封顶）。
+        self._stream = StreamThrottle(
+            self._emit_stream, interval=0.05,
+            loop_fn=lambda: self._loop)
+
+    def _emit_stream(self, sid: str, think: str, answer: str) -> None:
+        if think:
+            self.sig_think.emit(sid, think)
+        if answer:
+            self.sig_answer.emit(sid, answer)
 
     # ------------------------------------------------------------ 对外接口
     def submit(self, kind: str, **payload) -> None:
@@ -355,10 +367,10 @@ class AgentWorker(QThread):
 
     # ------------------------------------------------------------ 流式回调
     def _on_think(self, sid: str, piece: str) -> None:
-        self.sig_think.emit(sid, piece)
+        self._stream.push(sid, "think", piece)
 
     def _on_answer(self, sid: str, piece: str) -> None:
-        self.sig_answer.emit(sid, piece)
+        self._stream.push(sid, "answer", piece)
 
     def _on_stats(self, result: ChatResult) -> None:
         self._stats_total["output_tokens"] += result.output_tokens
@@ -383,45 +395,73 @@ class AgentWorker(QThread):
 
         self.sig_busy.emit(True)
         started = time.time()
-        sid = str(p.get("sid") or "default")
-        pname = p.get("provider") or active_name()
-        mode = p.get("mode") or "agent"
-        show_thinking = bool(p.get("show_thinking", True))
+        # 【任务上下文快照（传值冻结）】本轮任务从启动到结束只认这份快照：
+        # 用户中途切模式 / 换提供方 / 切会话，改动的都是 GUI 侧状态，影响不到
+        # 正在跑的这一轮——旧任务的 mode/provider/sid 不会污染新上下文，
+        # 新选择也不会倒灌进旧任务（submit 时 payload 已是独立字典，这里再显式
+        # 拍一份不可变快照，杜绝后续代码误用 p 里的可变引用）。
+        ctx = {
+            "sid": str(p.get("sid") or "default"),
+            "mode": str(p.get("mode") or "agent"),
+            "provider": str(p.get("provider") or "") or active_name(),
+            "parallel": bool(p.get("parallel")),
+            "max_rounds": int(p.get("max_rounds") or 4),
+            "show_thinking": bool(p.get("show_thinking", True)),
+        }
+        sid = ctx["sid"]
+        mode = ctx["mode"]
+        pname = ctx["provider"]
+        show_thinking = ctx["show_thinking"]
         self.sig_output_begin.emit(sid, "answer")
+        # 【单一 try/finally 收口】从 get_provider 到视觉桥接到模型调用全部纳入保护。
+        # 旧代码里 get_provider / 视觉桥接在 try 之外：一旦它们抛异常（提供方被删、
+        # 视觉模型未就绪、退出时 CancelledError），finally 不执行 → sig_busy(False)
+        # 永不发出 → 发送按钮永久禁用，用户只能重启程序。
         try:
-            prov = get_provider(pname)
-        except KeyError as e:
-            self.sig_error.emit(str(e.args[0] if e.args else e))
-            self.sig_busy.emit(False)
-            return
+            try:
+                prov = get_provider(pname)
+            except KeyError as e:
+                self.sig_error.emit(str(e.args[0] if e.args else e))
+                return
 
-        # 不看图的提供方 + 有图片 → 先本地识图，把结论以文字形式注入（多模态桥接）
-        if images and not prov.supports_vision:
-            self.sig_state.emit("本地视觉模型识读拓扑图…")
-            await self._ensure_vision()
-            bridge = await asyncio.to_thread(describe_images, images, text, None, show_thinking)
-            if bridge:
-                text = f"{text}\n\n{bridge}".strip()
-                images = []
-            else:
-                self.sig_log.emit("[警告] 识图未成功，本轮将忽略图片（请检查 mmproj 与本地模型）")
-                images = []
+            # 不看图的提供方 + 有图片 → 先本地识图，把结论以文字形式注入（多模态桥接）
+            if images and not prov.supports_vision:
+                self.sig_state.emit("本地视觉模型识读拓扑图…")
+                await self._ensure_vision()
+                bridge = await asyncio.to_thread(
+                    describe_images, images, text, None, show_thinking)
+                if bridge:
+                    text = f"{text}\n\n{bridge}".strip()
+                    images = []
+                else:
+                    self.sig_log.emit("[警告] 识图未成功，本轮将忽略图片"
+                                      "（请检查 mmproj 与本地模型）")
+                    images = []
 
-        try:
-            if p.get("parallel"):
+            if ctx["parallel"]:
                 answer, meta = await self._run_parallel(sid, text, images, p, show_thinking)
             else:
                 answer, meta = await self._run_single(
-                    sid, text, images, p, mode, pname, show_thinking)
+                    sid, text, images, p, mode, pname, show_thinking,
+                    max_rounds=ctx["max_rounds"])
         except ProviderError as e:
             self.sig_error.emit(str(e))
             self.sig_log.emit("（本次不计入会话记录，可换提供方或检查密钥/网络后重试）")
+            return
+        except SessionDrifted as e:
+            # 用户手动切会话导致的中止：不是故障，不当异常堆栈刷屏。
+            # 关键：不写 history、不发 sig_answer_done —— 两处都会把中止文本
+            # 当成该会话的正常回答存盘/注入模型上下文。
+            self.sig_log.emit(f"[会话] {e}")
             return
         except Exception as e:
             self.sig_error.emit(f"{type(e).__name__}: {e}")
             self.sig_log.emit(traceback.format_exc())
             return
         finally:
+            # 所有路径（成功/ProviderError/其它异常/CancelledError）都收口：
+            # 冲刷节流缓冲、复位发送按钮、恢复状态栏。
+            self._stream.flush(sid)
             self.sig_busy.emit(False)
             self.sig_state.emit("就绪")
 
@@ -432,11 +472,12 @@ class AgentWorker(QThread):
         self.submit("services") if False else None
 
     async def _run_single(self, sid: str, text: str, images: list[str], p: dict, mode: str,
-                          pname: str, show_thinking: bool) -> tuple[str, dict]:
+                          pname: str, show_thinking: bool,
+                          max_rounds: int = 4) -> tuple[str, dict]:
         service = ConversationService(self._hub)
         result = await service.run(
             text, mode=mode, provider=pname, history=self._history,
-            images=images, max_rounds=int(p.get("max_rounds") or 4),
+            images=images, max_rounds=max_rounds,
             show_thinking=show_thinking, session=sid,
             on_think=lambda piece: self._on_think(sid, piece),
             on_answer=lambda piece: self._on_answer(sid, piece),

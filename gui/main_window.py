@@ -1152,24 +1152,30 @@ class MainWindow(QMainWindow):
 
     def _connect_worker(self):
         w = self.worker
-        w.sig_log.connect(self._append_log)
-        w.sig_state.connect(self._on_state)
-        w.sig_ready.connect(self._on_ready)
-        w.sig_think.connect(self._on_think)
-        w.sig_answer.connect(self._on_answer)
-        w.sig_output_begin.connect(self._on_output_begin)
-        w.sig_answer_done.connect(self._on_answer_done)
-        w.sig_stats.connect(self._on_stats)
-        w.sig_error.connect(self._on_error)
-        w.sig_confirmation_required.connect(self._on_confirmation_required)
-        w.sig_busy.connect(self._on_busy)
-        w.sig_result.connect(self._on_command_result)
-        w.sig_services.connect(self._on_services)
-        w.sig_providers.connect(self._apply_providers)
-        w.sig_topology.connect(self._on_topology)
-        w.sig_devices.connect(self._on_devices)
-        w.sig_topology_model.connect(self._on_topology_model)
-        w.sig_compliance.connect(self._on_compliance)
+        # 流式信号显式声明 QueuedConnection：worker 线程 emit 时只入队、不等待，
+        # GUI 渲染慢也只是事件排队，绝不会反向阻塞后台线程（设备 socket 读写
+        # 有 20s 超时，后台一旦被卡住的信号拖住就会整任务崩溃）。
+        # 配合 worker 侧 50ms 节流聚合，事件量从「与 token 数成正比」压到
+        # 「与时间成正比」，队列不会堆积。
+        queued = Qt.ConnectionType.QueuedConnection
+        w.sig_log.connect(self._append_log, queued)
+        w.sig_state.connect(self._on_state, queued)
+        w.sig_ready.connect(self._on_ready, queued)
+        w.sig_think.connect(self._on_think, queued)
+        w.sig_answer.connect(self._on_answer, queued)
+        w.sig_output_begin.connect(self._on_output_begin, queued)
+        w.sig_answer_done.connect(self._on_answer_done, queued)
+        w.sig_stats.connect(self._on_stats, queued)
+        w.sig_error.connect(self._on_error, queued)
+        w.sig_confirmation_required.connect(self._on_confirmation_required, queued)
+        w.sig_busy.connect(self._on_busy, queued)
+        w.sig_result.connect(self._on_command_result, queued)
+        w.sig_services.connect(self._on_services, queued)
+        w.sig_providers.connect(self._apply_providers, queued)
+        w.sig_topology.connect(self._on_topology, queued)
+        w.sig_devices.connect(self._on_devices, queued)
+        w.sig_topology_model.connect(self._on_topology_model, queued)
+        w.sig_compliance.connect(self._on_compliance, queued)
 
     def _on_state(self, text: str):
         self.status_left.setText(text)
@@ -1294,6 +1300,10 @@ class MainWindow(QMainWindow):
         bubble.finalize()
         self.chat.scroll_to_bottom(force=True)
         if self._active_bubble is not None:
+            # 空气泡头部默认写着「生成中…」，仅 finalize 不会改 meta——
+            # 于是历史里永久留下一个头写「生成中…」的空回答。错误路径显式
+            # 改成「生成失败」，既不误导也不残留假状态。
+            self._active_bubble.set_meta("生成失败")
             self._active_bubble.finalize()
         self._active_bubble = None
 

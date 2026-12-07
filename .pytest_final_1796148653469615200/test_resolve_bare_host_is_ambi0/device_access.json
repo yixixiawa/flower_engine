@@ -1,0 +1,22 @@
+{
+  "devices": {
+    "10.0.0.1:2001": {
+      "transport": "telnet",
+      "host": "10.0.0.1",
+      "port": 2001,
+      "serial_port": "",
+      "name": "SW1",
+      "last_seen": "2026-12-02 02:11:01",
+      "count": 0
+    },
+    "10.0.0.1:2002": {
+      "transport": "telnet",
+      "host": "10.0.0.1",
+      "port": 2002,
+      "serial_port": "",
+      "name": "SW2",
+      "last_seen": "2026-12-02 02:11:01",
+      "count": 0
+    }
+  }
+}

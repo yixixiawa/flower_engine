@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "active_model": "deepseek-pro",
+  "providers": {
+    "deepseek-pro": {
+      "api_key": "sk-test-123",
+      "api_key_env": "DEEPSEEK_API_KEY"
+    }
+  },
+  "updated": "2026-12-02 02:11:18"
+}

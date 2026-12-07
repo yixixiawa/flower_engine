@@ -132,6 +132,7 @@ class ConversationService:
             provider=pname, on_think=on_think, on_answer=on_answer,
             session=session, on_confirmation=on_confirmation,
             system_prompt=system_prompt,
+            mode=selected_mode,
         )
         return ConversationResult(answer, {
             "provider": pname,

@@ -21,9 +21,9 @@
 集合隔离：
 - 本模块只操作 KNOWLEDGE_COLLECTION（知识库）这一个集合，且通过
   ollama_interface.get_collection(...) 现取句柄，不持有长生命周期集合对象；
-- 命令模板检索在 core/template_search.py，操作 TEMPLATE_COLLECTION，两者
-  索引指纹各自记录（data/index_state.json），互不干扰；
-- 重建知识库索引不会影响命令模板集合，反之亦然。
+- 命令模板检索在 core/template_search.py（双轨知识库 · 结构化轨）：规则化
+  意图解析，**不进向量库**——TEMPLATE_COLLECTION 集合名保留仅为兼容旧索引
+  文件，不再有写入方；
 
 运行方式：
     python -m core.rag              # 交互式问答
@@ -272,7 +272,8 @@ def load_chunks() -> list[str]:
     设备手册不在这里——它按会话隔离，改为直注系统提示词（见模块 docstring）。
 
     「精」而非「多」（2026-11 起职责分离）：
-    - 命令语法以 command_templates.csv（TEMPLATE_COLLECTION）为唯一权威来源，
+    - 命令语法以 command_templates.csv（core/template_search 规则匹配，
+      不进向量库）为唯一权威来源，
       知识库不再收编纯命令语法块——语法碎片既占检索名额，又和模板库互相过时；
     - 设备上下文以 SKILL.md（会话内直注）为准，知识库只留概念性/事实性知识。
       切分后统一过 _clean_chunks 清洗（碎片、纯命令块、重复块剔除）。

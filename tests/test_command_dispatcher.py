@@ -59,9 +59,8 @@ async def test_dispatch_rebuild_returns_refresh_marker(monkeypatch):
     import gui.command_dispatcher as module
 
     monkeypatch.setattr(module, "build_knowledge_index", lambda force: 3)
-    monkeypatch.setattr(module, "build_template_index", lambda force: 2)
     result = await CommandDispatcher(FakeHub(), FakeServices()).dispatch("rebuild")
 
     assert "知识库 3 个文本块" in result.text
-    assert "命令模板 2 条" in result.text
+    assert "规则匹配" in result.text      # 命令模板已改为规则匹配，无索引可重建
     assert result.refresh_services is True

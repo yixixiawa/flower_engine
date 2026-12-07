@@ -104,7 +104,8 @@ async def test_tool_call_cycle_feeds_result_back(patch_llm):
 
     assert out == "最终答案"
     assert hub.calls == [{"name": "exec_telnet_command",
-                          "args": {"command": "display version"}}]
+                          "args": {"command": "display version",
+                                   "session_mode": "agent"}}]
     # 第二次调用时，历史里应含 assistant(tool_calls) 与 tool 结果
     msgs = calls[1]["messages"]
     assistant = [m for m in msgs if m.get("role") == "assistant" and m.get("tool_calls")]
@@ -278,3 +279,115 @@ def test_plan_prompt_is_readonly():
     assert "只读" in PLAN_SYSTEM_PROMPT
     assert "display current-configuration" in PLAN_SYSTEM_PROMPT
     assert "拓扑关系" in PLAN_SYSTEM_PROMPT
+
+
+# ---------------------------------------------------------------- 双轨知识库：设备手册全文直注
+
+@pytest.fixture()
+def sw1_manual():
+    """在隔离的临时会话里给 SW1 建一份手册（conftest 已隔离 session 根目录）。"""
+    from core import device_manual as dm
+
+    dm.ensure_manual("SW1", vendor="Huawei", model="S5700", address="127.0.0.1:2001")
+    dm.update_section("SW1", "注意事项", "GE 口 0 基编号，别按 1 基写")
+    return dm
+
+
+@pytest.fixture(autouse=True)
+def _seal_registry(monkeypatch):
+    """注册表不密封（默认读真实 device_access.json）——提及识别只看本会话技能。"""
+    import core.device_registry as dr
+
+    monkeypatch.setattr(dr, "session_devices", lambda sid: [], raising=False)
+
+
+@pytest.mark.anyio
+async def test_mentioned_device_manual_injected(patch_llm, sw1_manual):
+    """用户提到 SW1 → 该设备 SKILL.md 全文直注系统提示词（不经检索）。"""
+    calls = patch_llm([FakeResult(content="好")])
+    await run_agent("给SW1划个vlan 10", FakeHub())
+    system = calls[0]["messages"][0]["content"]
+    assert "设备手册全文直注 · SW1" in system
+    assert "GE 口 0 基编号" in system          # 手册正文（含注意事项）完整注入
+    assert "name: SW1" in system               # frontmatter 也在（全文而非摘要）
+
+
+@pytest.mark.anyio
+async def test_unmentioned_device_not_injected(patch_llm, sw1_manual):
+    """本轮没提到任何设备 → 不注入全文（不往提示词里塞噪声）。
+
+    注意：SYSTEM_PROMPT 规则文本里就含「设备手册全文直注」字样，
+    这里必须断言真正的注入头（【命中的设备手册）而不是那个短语。
+    """
+    calls = patch_llm([FakeResult(content="好")])
+    await run_agent("ospf怎么配", FakeHub())
+    system = calls[0]["messages"][0]["content"]
+    assert "【命中的设备手册" not in system
+    assert "设备手册全文直注 · SW1" not in system
+
+
+def test_device_name_boundary_match(sw1_manual):
+    """整词命中：SW1 能被提到时命中；SW10 里的 SW1 不许误命中。"""
+    from core import device_manual as dm
+
+    assert dm.mentioned_devices("给SW1划vlan") == ["SW1"]
+    assert dm.mentioned_devices("检查sw1的端口") == ["SW1"]   # 大小写不敏感
+    assert dm.mentioned_devices("SW10上有哪些口") == []
+    assert dm.mentioned_devices("ospf怎么配") == []
+
+
+# ---------------------------------------------------------------- 会话一致性中断 + plan 模式可信注入
+
+@pytest.mark.anyio
+async def test_session_drift_aborts_before_any_round(patch_llm, monkeypatch):
+    """用户已切走会话 → 抛 SessionDrifted（不是返回文本），不调模型、不写历史。
+
+    用异常而非"伪回答文本"是关键：返回文本会被 worker 当正常回答存盘/注入
+    模型上下文，切回旧会话时污染推理。
+    """
+    from core import session_skills as ss
+
+    monkeypatch.setattr(ss, "current", lambda: "s2", raising=False)
+    calls = patch_llm([FakeResult(content="不该被生成")])
+    with pytest.raises(ag.SessionDrifted, match="s1"):
+        await run_agent("查版本", FakeHub(), session="s1")
+    assert calls == [], "中止必须发生在模型调用之前"
+
+
+@pytest.mark.anyio
+async def test_default_session_never_drifts(patch_llm, monkeypatch):
+    """default / 空 session 不做漂移检查（测试、批量实验不受指针影响）。"""
+    from core import session_skills as ss
+
+    monkeypatch.setattr(ss, "current", lambda: "别的会话", raising=False)
+    calls = patch_llm([FakeResult(content="正常回答")])
+    out = await run_agent("查版本", FakeHub(), session="default")
+    assert out == "正常回答"
+    out2 = await run_agent("再查", FakeHub(), session="")
+    assert out2 == "正常回答"
+
+
+@pytest.mark.anyio
+async def test_plan_mode_injects_session_mode_overriding_model(patch_llm):
+    """plan 模式下写工具参数被强制注入 session_mode=plan——模型传什么都不算数。"""
+    patch_llm([
+        FakeResult(content="", tool_calls=[
+            _tool_call(args={"command": "sysname SW1", "session_mode": "agent"})]),
+        FakeResult(content="好"),
+    ])
+    hub = FakeHub()
+    await run_agent("改名", hub, mode="plan")
+    assert hub.calls[0]["args"]["session_mode"] == "plan"
+
+
+@pytest.mark.anyio
+async def test_agent_mode_forces_agent_session_mode(patch_llm):
+    """非 plan 模式：覆写为 "agent"，模型误传 "plan" 也不能触发硬闸/审计误标。"""
+    patch_llm([
+        FakeResult(content="", tool_calls=[
+            _tool_call(args={"command": "display version", "session_mode": "plan"})]),
+        FakeResult(content="好"),
+    ])
+    hub = FakeHub()
+    await run_agent("查版本", hub)          # mode 缺省
+    assert hub.calls[0]["args"]["session_mode"] == "agent"

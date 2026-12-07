@@ -7,7 +7,6 @@ from dataclasses import dataclass
 
 from core.providers import active_name, describe_table
 from core.rag import build_index as build_knowledge_index
-from core.template_search import build_index as build_template_index
 
 
 @dataclass
@@ -44,10 +43,10 @@ class CommandDispatcher:
             return CommandResult(name, await self.services.vision_report())
         if name == "rebuild":
             knowledge = await asyncio.to_thread(build_knowledge_index, True)
-            templates = await asyncio.to_thread(build_template_index, True)
             return CommandResult(
                 name,
-                f"索引已重建：知识库 {knowledge} 个文本块，命令模板 {templates} 条",
+                f"索引已重建：知识库 {knowledge} 个文本块"
+                f"（命令模板走规则匹配，无需索引）",
                 refresh_services=True,
             )
         if name == "probe":

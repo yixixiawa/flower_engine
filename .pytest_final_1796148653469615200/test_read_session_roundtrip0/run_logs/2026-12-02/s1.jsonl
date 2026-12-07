@@ -1,0 +1,2 @@
+{"kind": "tool_step", "round": 1, "tool": "toolA", "args": {}, "output": "o1", "output_len": 2, "ts": "2026-12-02T02:11:13", "seq": 1, "session": "s1"}
+{"kind": "tool_step", "round": 2, "tool": "toolB", "args": {}, "output": "o2", "output_len": 2, "ts": "2026-12-02T02:11:13", "seq": 2, "session": "s1"}

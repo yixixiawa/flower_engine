@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "saved_at": "2026-12-02 02:11:10",
+  "sessions": [
+    {
+      "sid": "7ebf7d482d98",
+      "title": "A",
+      "created": "2026-12-02 02:11:10",
+      "updated": "2026-12-02 02:11:10",
+      "records": [
+        {
+          "mode": "agent",
+          "question": "看下拓扑",
+          "answer": "好的",
+          "provider": "",
+          "elapsed": 0.0,
+          "time": "2026-12-02 02:11:10"
+        }
+      ],
+      "pinned": true
+    }
+  ]
+}

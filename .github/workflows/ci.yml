@@ -1,7 +1,8 @@
 name: CI
 
 # 守门两件事：
-#   ① 离线单元测试（tests/，不依赖 Ollama / 显卡 / 网络）
+#   ① 离线单元测试（tests/，用 `-m "not integration"` 排除依赖本地大模型 /
+#      Ollama / eNSP 实验包 / PyQt6 重环境的用例——标记注册在 pytest.ini）
 #   ② 知识库一致性校验（实验文档 ↔ 拓扑数据集，防「模型学到错的接口名」）
 #
 # 注意：kb_consistency 依赖 data/ensp_labs 解析产物（knowledge/topology/ 与
@@ -39,14 +40,16 @@ jobs:
       # requirements.txt 是完整的 pip freeze（含 PyQt6 等重量级依赖），全量装在 CI 上
       # 又慢又容易因平台差异失败。这里只装被测模块**顶层 import** 真正需要的那几个：
       # 测试会 import core.rag / core.template_search / mcp_tools.* ，它们分别依赖
-      # langchain_text_splitters、chromadb、fastmcp。其余重依赖（PyQt6 / cv2 /
-      # onnxruntime…）在源码里都是惰性导入，不需要装。
+      # langchain_text_splitters、chromadb、fastmcp；core.compliance 读规则 YAML
+      # 需要 pyyaml。其余重依赖（PyQt6 / cv2 / onnxruntime…）在源码里都是惰性导入。
+      # 需要它们（以及本地大模型 / Ollama / eNSP 实验包）的测试已打 integration
+      # 标记，本作业用 `-m "not integration"` 排除。
       - name: 安装测试依赖
         run: |
           python -m pip install --upgrade pip
           python -m pip install \
             pytest pytest-timeout pytest-asyncio anyio \
-            chromadb fastmcp langchain-text-splitters python-dotenv requests
+            chromadb fastmcp langchain-text-splitters python-dotenv requests pyyaml
 
       - name: 语法自检（全部模块可编译）
         run: |
@@ -62,8 +65,11 @@ jobs:
           fi
           exit $rc
 
+      # 只跑 offline 测试：纯离线、轻量级、零大体积依赖（模型 / 向量库 / 实验包
+      # / Qt 环境的用 integration 标记排除）。标记注册在 pytest.ini；
+      # 需要重环境的测试本地跑 `python -m pytest`（全量）验证。
       - name: 运行离线单元测试
-        run: python -m pytest -v
+        run: python -m pytest -m "not integration" -v
 
       - name: 命令安全网关自检
         run: python -m core.command_guard

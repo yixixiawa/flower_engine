@@ -1,0 +1,1 @@
+{"kind": "tool_step", "round": 1, "tool": "exec_telnet_command", "args": {"command": "vlan 10"}, "output": "ok", "output_len": 2, "ts": "2026-12-02T02:11:15", "seq": 1, "session": "对话A"}

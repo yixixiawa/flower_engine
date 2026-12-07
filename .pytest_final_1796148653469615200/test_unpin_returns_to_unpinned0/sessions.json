@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "saved_at": "2026-12-02 02:11:10",
+  "sessions": [
+    {
+      "sid": "13b60774dfe7",
+      "title": "C",
+      "created": "2026-12-02 02:11:10",
+      "updated": "2026-12-02 02:11:10",
+      "records": [],
+      "pinned": false
+    },
+    {
+      "sid": "0e129594b84e",
+      "title": "B",
+      "created": "2026-12-02 02:11:10",
+      "updated": "2026-12-02 02:11:10",
+      "records": [],
+      "pinned": false
+    },
+    {
+      "sid": "d4fb8872c7c5",
+      "title": "A",
+      "created": "2026-12-02 02:11:10",
+      "updated": "2026-12-02 02:11:10",
+      "records": [],
+      "pinned": false
+    }
+  ]
+}

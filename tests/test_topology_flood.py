@@ -449,3 +449,15 @@ def test_discovery_with_all_lldp_disabled_has_no_phantom_links():
     assert endpoints <= {"R1", "R2"}, f"出现了幻影端点：{endpoints}"
     # 仍要给出可执行提示（别把「LLDP 没开」静默吞掉）
     assert any("lldp" in n.lower() for n in topo.notes)
+
+
+def test_discover_topology_clamps_timeout_and_workers():
+    """工具的 timeout/workers 必须封顶：否则客户端 60s 超时后子进程仍挂连接。"""
+    from mcp_tools.tools.discover_topology import _clamp_number
+
+    assert _clamp_number(1000, 3, 30, 25) == 30       # 上限
+    assert _clamp_number(0, 3, 30, 25) == 3           # 下限
+    assert _clamp_number("abc", 3, 30, 25) == 25      # 非法值退回默认
+    assert _clamp_number(float("nan"), 3, 30, 25) == 25
+    assert _clamp_number(float("inf"), 3, 30, 25) == 25
+    assert _clamp_number(12, 3, 30, 25) == 12         # 正常值原样

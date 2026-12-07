@@ -66,11 +66,37 @@ def _hint(output: str) -> str:
     return note
 
 
+def _plan_guard(command: str, level: str, transport: str, target: str,
+                confirm: bool) -> str | None:
+    """plan 模式的硬性只读闸（写审计）；分级非 allow 时返回拒绝文案，否则 None。
+
+    为什么要工具内硬闸而不是只靠提示词：模型可能幻觉出配置命令，或被提示词注入
+    诱导"绕过" plan 约束。这道闸在 check() **之前**执行——confirmation_token
+    都不会被消费，不可能借"用户确认"通道放行。session_mode 由 run_agent（客户端
+    可信代码）按当前对话模式强制注入并覆盖模型传的任何值，不存在"模型谎报自己
+    在 agent 模式"的通道。
+    """
+    if level == "allow":
+        return None  # 只读命令放行
+    from core.command_guard import LEVEL_CN, audit
+
+    message = (
+        f"[plan 模式硬拦截] 当前处于拓扑规划（只读）模式，命令「{command}」"
+        f"分级为「{LEVEL_CN[level]}」，已被直接拒绝，未发送到设备。\n"
+        "plan 模式只允许 display / show / ping / tracert 等只读命令。"
+        "如需下发该配置，请切换回对话模式：先向用户说明命令与影响，"
+        "取得确认后再执行。")
+    audit(command, {"level": level}, transport=transport, target=target,
+          confirmed=confirm, executed=False, extra="plan_mode_blocked")
+    return message
+
+
 def exec_telnet_command(command: str, host: str, username: str = "", password: str = "",
                         port: int = DEFAULT_TELNET_PORT, enable_password: str = "",
                         confirm: bool = False, timeout: int = 20,
                         disable_paging: bool = True, session: str = "",
-                        confirmation_token: str = "") -> str:
+                        confirmation_token: str = "",
+                        session_mode: str = "") -> str:
     """通过 Telnet 登录目标设备并执行一条命令。
 
     Args:
@@ -84,6 +110,8 @@ def exec_telnet_command(command: str, host: str, username: str = "", password: s
             confirmation_token: GUI 用户确认后发放的一次性授权 token
         timeout: 等待回显的超时秒数，默认 20
         disable_paging: 是否自动关闭长回显分页，默认 true
+        session_mode: 由调用层（run_agent）按当前对话模式注入；"plan" 时只读硬闸
+            生效——分级为 confirm/block 的命令无条件拒绝。模型不要自行传此参数。
     """
     from core import device_conn
     from core.command_guard import audit, check
@@ -96,6 +124,16 @@ def exec_telnet_command(command: str, host: str, username: str = "", password: s
 
     host = host.strip()
     target = f"{host}:{port}"
+    # 【plan 只读硬闸】在 check() 之前拦截：不消费 confirmation_token、不连设备。
+    from core.command_guard import classify
+
+    if (session_mode or "").strip().lower() == "plan":
+        level = classify(command)["level"]
+        blocked = _plan_guard(command, level, "telnet", target, confirm)
+        if blocked:
+            record_telnet(host, port, command, level, confirm, False,
+                          result=blocked, session=session)
+            return blocked
     allowed, message, decision = check(
         command, confirmed=confirm, confirmation_token=confirmation_token,
         transport="telnet", target=target, session=session)

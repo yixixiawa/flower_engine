@@ -27,9 +27,10 @@ from core.vision import VISION_BRIDGE_PREFIX, build_user_content, describe_image
 
 SYSTEM_PROMPT = """你是 NetworkClaw 网络运维助手，服务对象是网络工程师。你可以调用以下工具：
 
-【知识类】
-- query_command_template：按厂商（Huawei/H3C/Cisco）、设备类型（switch/router/both）和意图检索命令模板
-- search_knowledge：检索知识库中的设备介绍、配置说明
+【知识类】（双轨知识库：命令模板走规则匹配、设备手册走全文直注，两者都不依赖向量库）
+- query_command_template：按意图检索权威命令模板（规则化精准匹配，支持口语如
+  "改接口"/"划vlan"/"配ip"；数据源是人工维护的命令模板表，不做语义猜测）
+- search_knowledge：检索知识库中的概念性知识（设备介绍、功能原理、实验规则）
 - search：联网搜索（仅在已接入时可用）
 
 【设备操作类】
@@ -80,13 +81,19 @@ SYSTEM_PROMPT = """你是 NetworkClaw 网络运维助手，服务对象是网络
 工作方式：
 1. 【配置前必查（硬性规则）】在执行/给出任何**配置类命令**（会改变设备状态的命令）之前，
    必须先做其中之一来确认命令写法正确：
-   ① 调用 search_knowledge 检索知识库；② read_device_manual 读取该设备的 SKILL.md；
-   ③ query_command_template 查权威命令模板。
+   ① 调用 query_command_template 按意图精准取权威命令模板（首选，规则匹配、无检索损耗）；
+   ② 调用 search_knowledge 检索知识库；③ read_device_manual 读取该设备的 SKILL.md。
    禁止凭记忆直接下发配置命令——写错的配置可能让设备失联。
    纯只读命令（display / show / ping / tracert）不受此限制。
 2. 涉及具体配置命令的问题，先调用 query_command_template 取得权威命令模板，再组织答案；
 3. 涉及设备型号、产品能力、功能原理的问题，先调用 search_knowledge；
-4. 用户提到「当前拓扑 / 现在的网络 / 谁连谁 / 上下级关系」时，按可信度从高到低取用：
+4. 【设备手册全文已直注】如果系统提示词里出现了「设备手册全文直注」小节，
+   说明用户本轮提到了这些设备，其 SKILL.md 全文已经在你的上下文里——直接引用，
+   **不要**再为它们调用 read_device_manual（重复内容浪费轮次）；
+   只有手册里没写的细节才需要工具或只读命令去查。手册的「设备信息」（型号、
+   使用端口）与「注意事项」（已知坑点）是结构化权威字段，直接采信；
+   系统提示词里没有该小节时，按首次接触处理（见下方手册工作流）。
+5. 用户提到「当前拓扑 / 现在的网络 / 谁连谁 / 上下级关系」时，按可信度从高到低取用：
    ① 先用 topology_summary 或 load_discovered_topology 看有没有**实测**结论
       （由 discover_topology 泛洪 LLDP/MAC 得到，设备自己报的，最可信）；
    ② 没有实测结果、或实测明显过期（设备刚改过接线）时，用 discover_topology 重新探测
@@ -96,12 +103,12 @@ SYSTEM_PROMPT = """你是 NetworkClaw 网络运维助手，服务对象是网络
       过期或不全再用 capture_topology 实时识读；用户明确给了截图才用 analyze_topology_image；
    ④ 实测与图片结论冲突时**以实测为准**，并说明「LLDP 实测显示…，与图中标注不一致」；
    ⑤ 需要给用户看图时调 topology_mermaid 输出 Mermaid 源码（用户可直接渲染）。
-5. 需要登录设备操作时，**连接参数（COM 口、IP、用户名、密码）必须由用户提供，不得自行猜测或臆造**；
-6. 最终回答要给出可直接粘贴到设备上的命令，并标明配置视图（模式）；
-7. 工具结果优先于你的自身记忆；工具没有结果时明确说明"模板库/知识库中未找到"，不要编造命令。
+6. 需要登录设备操作时，**连接参数（COM 口、IP、用户名、密码）必须由用户提供，不得自行猜测或臆造**；
+7. 最终回答要给出可直接粘贴到设备上的命令，并标明配置视图（模式）；
+8. 工具结果优先于你的自身记忆；工具没有结果时明确说明"模板库/知识库中未找到"，不要编造命令。
 
 【设备手册工作流（先读手册 → 后动手 → 再沉淀）】
-8. 要操作/配置某台设备时：
+9. 要操作/配置某台设备时：
    ① 先 list_device_manuals 看它有没有手册；没有就用 create_device_manual 建档
       —— device 用设备名（用户没给名字时按型号命名：S57/S37 等交换机型为 SW<n>，AR 系列为 R<n>，
       n 接续已有最大编号），并传 transport/host/port（或 serial_port）把名字绑定到地址，
@@ -111,11 +118,11 @@ SYSTEM_PROMPT = """你是 NetworkClaw 网络运维助手，服务对象是网络
       写进「常用配置」，把发现的坑写进「注意事项」；
    ④ 每条命令的历史由工具自动写入当前会话的 session/<会话标识>/skill/<设备名>/history.jsonl，
       **不要手工造历史**。
-9. 手册内容只能来自工具结果、用户提供的信息或拓扑识读结论；不确定的字段留空写成「待确认」，
+10. 手册内容只能来自工具结果、用户提供的信息或拓扑识读结论；不确定的字段留空写成「待确认」，
    严禁编造型号、IP、接口号。
 
 【数据报告工作流（跑完就导出）】
-10. 当一个任务/实验**已经跑完**（配置下发完成、验证做过、结论已给）时：
+11. 当一个任务/实验**已经跑完**（配置下发完成、验证做过、结论已给）时：
    ① 用 workflow_report_overview 快速确认「这次涉及哪些设备、下发过多少命令」；
    ② 再用 export_workflow_report 导出完整报告（默认 markdown），
       并把返回的文件路径告诉用户——报告里含每台设备的命令序列与逐步回显，
@@ -286,6 +293,23 @@ def _session_skill_context(max_chars: int = 4000) -> str:
         return ""
 
 
+def _mentioned_manual_context(query: str, max_chars: int = 12000) -> str:
+    """注入「用户本轮提到的设备的 SKILL.md 全文」（双轨知识库 · Wiki 轨）。
+
+    与摘要注入互补：摘要覆盖全会话所有设备（紧凑），全文只给本轮点名的设备
+    （准确）。手册本来就短，全量注入比检索更可靠，也不会把别家设备的段落
+    错配过来。没有提到设备时返回空串。
+    """
+    if not (query or "").strip():
+        return ""
+    try:
+        from core import device_manual
+
+        return device_manual.full_manual_context(query, max_chars=max_chars)
+    except Exception:
+        return ""
+
+
 def _bridge_images(images: list[str], provider: Provider,
                    question: str, vision_prov: Provider | None = None) -> str:
     """用能看图的提供方把图片转成文字描述（多模态桥接）。
@@ -302,6 +326,39 @@ def _bridge_images(images: list[str], provider: Provider,
     return describe_images(images, question=question, provider=vision_prov)
 
 
+class SessionDrifted(RuntimeError):
+    """会话在执行中被切走——本轮任务必须中止，且不得伪装成正常回答。
+
+    用异常而非「返回中止文本」表达：正常返回值会被 ConversationService 包装成
+    kind=agent/plan 的回答，进而被 worker 写进模型 history 和会话记录存盘，
+    切回旧会话时模型会读到一条「任务已中止」的伪 assistant 消息，污染推理。
+    """
+
+
+def _session_drifted(target: str) -> bool:
+    """目标会话已不是「当前会话」→ 本轮上下文已过期，应立即中止。
+
+    为什么在主循环里查而不只在入口查：一轮任务可能包含多轮工具调用（登录设备、
+    泛洪拓扑，动辄数十秒）。用户中途切换会话后，旧任务如果继续跑，会把命令历史
+    写进旧会话目录、把气泡发到已不显示的 sid——上下文被旧状态污染。
+    每轮工具调用前比对一次指针文件（session/.current），漂移即断，损失最小化。
+    """
+    if not target or target == "default":
+        return False  # default / 未指定会话的调用（测试、批量实验）不检查
+    try:
+        from core import session_skills
+
+        return session_skills.current() != target
+    except Exception:
+        return False  # 指针不可读时宁可继续跑，不因检查本身失败而中断任务
+
+
+#: 这些工具会真正改动设备状态。plan 模式下 run_agent 会给它们的参数强制注入
+#: session_mode="plan"（客户端可信注入，覆盖模型传的任何值），由工具内部做
+#: 硬性拒绝——不依赖提示词约束。
+WRITE_TOOLS = frozenset({"exec_telnet_command", "exec_command"})
+
+
 async def run_agent(query: str, hub, history: list[dict] | None = None,
                     max_rounds: int = 4, show_thinking: bool = True,
                     images: list[str] | None = None,
@@ -312,6 +369,7 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
                     system_prompt: str | None = None,
                     on_step: Callable[[dict], None] | None = None,
                     session: str = "",
+                    mode: str = "",
                     on_confirmation: Callable[[dict], Awaitable[str | None]] | None = None) -> str:
     """带工具调用的问答循环，返回最终回答文本。
 
@@ -359,11 +417,21 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
         system_text += _flooded_topology_context()
         # 本会话已积累的设备技能（按对话隔离，不与别处对话共享）
         system_text += _session_skill_context()
+        # 用户本轮提到的设备 → SKILL.md 全文直注（双轨知识库 · Wiki 轨）
+        system_text += _mentioned_manual_context(query)
     messages = [{"role": "system", "content": system_text}]
     messages.extend(history or [])
 
     async def _call_tool(name: str, args: dict) -> str:
         """工具执行路由：hub 有的走 MCP，没有的走内置兜底（目前仅 search_knowledge）。"""
+        if name in WRITE_TOOLS:
+            # 【模式双向锁定（客户端可信侧）】不管模型在参数里写了什么，
+            # 一律按当前对话模式覆写 session_mode：
+            # - plan  → 工具内部按分级硬性拒绝写操作（不依赖提示词约束）；
+            # - agent → 覆写为 "agent"，防止模型误传 "plan" 触发硬闸
+            #   （拒绝服务 + 审计误标 plan_mode_blocked）。
+            # 注入方是 agent 代码而非模型输出，模型无法绕过。
+            args = {**args, "session_mode": "plan" if mode == "plan" else "agent"}
         if hub is not None and name in hub_names:
             if session:
                 return await hub.call_tool(name, args, session=session)
@@ -389,6 +457,11 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
     messages.append({"role": "user", "content": text})
 
     for round_no in range(1, max_rounds + 1):
+        # 【会话一致性中断】每轮开始前比对当前会话指针：用户已切走 → 本轮上下文
+        # 过期，立即中止，避免旧任务继续往旧会话写历史/发气泡。
+        if _session_drifted(session):
+            print(f"\n[会话切换] 当前会话已从 {session!r} 切走，中止本轮任务")
+            raise SessionDrifted(f"会话已从 {session!r} 切走，本轮任务已中止")
         result = stream_chat(messages, tools=tools or None, show_thinking=show_thinking,
                              provider=prov, on_think=on_think, on_answer=on_answer)
 
@@ -436,6 +509,9 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": output})
 
     # 轮次用尽仍未收口：去掉工具再问一次，强制给出最终回答
+    if _session_drifted(session):
+        print(f"\n[会话切换] 当前会话已从 {session!r} 切走，中止本轮任务")
+        return "（检测到会话已切换，本轮任务已中止；请在新会话中重新提问）"
     print(f"\n[已达最大工具轮次 {max_rounds}] 去掉工具，强制生成最终回答")
     result = stream_chat(messages, tools=None, show_thinking=show_thinking, provider=prov,
                          on_think=on_think, on_answer=on_answer)

@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "saved_at": "2026-12-02 02:11:10",
+  "sessions": [
+    {
+      "sid": "bae22952608c",
+      "title": "B",
+      "created": "2026-12-02 02:11:10",
+      "updated": "2026-12-02 02:11:10",
+      "records": [],
+      "pinned": true
+    },
+    {
+      "sid": "a9ac48a00705",
+      "title": "A",
+      "created": "2026-12-02 02:11:10",
+      "updated": "2026-12-02 02:11:10",
+      "records": [],
+      "pinned": true
+    }
+  ]
+}

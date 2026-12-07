@@ -165,3 +165,75 @@ def test_serial_compound_archived_per_part(_capture):
     rows = [r for r in _history_rows() if r["transport"] == "serial"]
     assert {r["command"] for r in rows} == {"display version", "display clock"}
     assert "2/2 条历史" in out
+
+
+# ---------------------------------------------------------------- plan 模式只读硬闸
+
+def test_plan_mode_hard_blocks_config_command(_capture):
+    """plan 模式下 confirm 级命令被硬拒：不连设备、审计标注 plan_mode_blocked。"""
+    from mcp_tools.tools.exec_telnet_command import exec_telnet_command
+
+    out = exec_telnet_command("vlan 10", host="10.0.0.51", port=2001,
+                              session_mode="plan")
+    assert "plan 模式硬拦截" in out
+    assert _capture["opened"] == 0, "硬闸必须在连接设备之前生效"
+    assert _capture["audits"] and _capture["audits"][0]["extra"] == "plan_mode_blocked"
+    rows = _history_rows()
+    assert rows and rows[-1]["executed"] is False
+
+
+def test_plan_mode_token_cannot_override(_capture):
+    """带 confirmation_token 也放不了行：闸在 check() 之前，token 不会被消费。"""
+    from mcp_tools.tools.exec_telnet_command import exec_telnet_command
+
+    out = exec_telnet_command("sysname SW1", host="10.0.0.51", port=2001,
+                              confirmation_token="fake-token", session_mode="plan")
+    assert "plan 模式硬拦截" in out
+    assert _capture["opened"] == 0
+
+
+def test_plan_mode_allows_readonly_commands(_capture):
+    """plan 模式的本意是只读探测：display 类命令正常执行。"""
+    from mcp_tools.tools.exec_telnet_command import exec_telnet_command
+
+    out = exec_telnet_command("display version", host="10.0.0.51", port=2001,
+                              session_mode="plan")
+    assert "已执行" in out
+    assert _capture["opened"] == 1
+
+
+def test_serial_plan_mode_hard_blocks(_capture):
+    """串口通道与 Telnet 同构：plan 模式下 block 级命令（undo 前缀）硬拒。"""
+    from mcp_tools.tools.exec_command import exec_command
+
+    out = exec_command("undo stp enable", port="COM3", session_mode="plan")
+    assert "plan 模式硬拦截" in out
+    assert _capture["opened"] == 0
+
+
+def test_no_session_mode_behaves_as_before(_capture):
+    """session_mode 缺省（agent 模式）行为不变：配置命令走正常确认流程。"""
+    from mcp_tools.tools.exec_telnet_command import exec_telnet_command
+
+    out = exec_telnet_command("vlan 10", host="10.0.0.51", port=2001)
+    assert "plan 模式硬拦截" not in out
+
+
+def test_pipe_filter_reaches_device(_capture):
+    """回归：工具下发的命令必须含 `| include`，不能只发管道前的部分。"""
+    from mcp_tools.tools.exec_telnet_command import exec_telnet_command
+
+    out = exec_telnet_command("display version | include VRP",
+                              host="10.0.0.51", port=2001)
+    assert "已执行" in out
+    assert _capture["sess"].calls == ["display version | include VRP"]
+
+
+def test_pipe_filter_reaches_device(_capture):
+    """回归：工具下发的命令必须含 `| include`，不能只发管道前的部分。"""
+    from mcp_tools.tools.exec_telnet_command import exec_telnet_command
+
+    out = exec_telnet_command("display version | include VRP",
+                              host="10.0.0.51", port=2001)
+    assert "已执行" in out
+    assert _capture["sess"].calls == ["display version | include VRP"]

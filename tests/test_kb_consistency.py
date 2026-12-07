@@ -20,7 +20,11 @@ from tools.kb_consistency import check_all, find_md, parse_md  # noqa: E402
 from tools.topo_extract import SRC_ROOT, find_topo, parse_topo  # noqa: E402
 
 _have_data = SRC_ROOT.is_dir() and TOPO_DIR.is_dir() and EXP_DIR.is_dir()
-pytestmark = pytest.mark.skipif(not _have_data, reason="实验包/生成产物缺失（gitignore）")
+# integration：依赖本地实验包与生成产物（数百 MB，gitignore），CI 上排除；缺失时仍保留 skipif 兜底
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(not _have_data, reason="实验包/生成产物缺失（gitignore）"),
+]
 
 
 # ---------------------------------------------------------------- 交叉一致性

@@ -11,6 +11,9 @@ import pytest
 
 pytest.importorskip("PyQt6.QtWidgets")
 
+# 需要完整 Qt 环境（offscreen 平台插件 + 事件循环），CI 不装 PyQt6，直接排除
+pytestmark = pytest.mark.integration
+
 import os
 from pathlib import Path
 

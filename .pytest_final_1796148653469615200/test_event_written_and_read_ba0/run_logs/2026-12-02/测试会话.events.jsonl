@@ -1,0 +1,2 @@
+{"kind": "device_probe", "name": "LSW1", "port": 2000, "ok": true, "ts": "2026-12-02T02:11:13", "seq": 1, "session": "测试会话"}
+{"kind": "verify", "name": "LSW1", "pct": 100.0, "ts": "2026-12-02T02:11:13", "seq": 2, "session": "测试会话"}

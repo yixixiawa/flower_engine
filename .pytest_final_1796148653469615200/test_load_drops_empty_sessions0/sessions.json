@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "saved_at": "2026-12-02 02:11:10",
+  "sessions": [
+    {
+      "sid": "db0660f79667",
+      "title": "空会话",
+      "created": "2026-12-02 02:11:10",
+      "updated": "2026-12-02 02:11:10",
+      "records": [],
+      "pinned": false
+    },
+    {
+      "sid": "54bfc84a1e33",
+      "title": "有内容",
+      "created": "2026-12-02 02:11:10",
+      "updated": "2026-12-02 02:11:10",
+      "records": [
+        {
+          "mode": "agent",
+          "question": "display version",
+          "answer": "VRP V5",
+          "provider": "",
+          "elapsed": 0.0,
+          "time": "2026-12-02 02:11:10"
+        }
+      ],
+      "pinned": false
+    }
+  ]
+}

@@ -131,6 +131,7 @@ updated: {datetime.now().strftime("%Y-%m-%d %H:%M")}
 - 管理地址：{addr}
 - 登录方式：{login or "（待确认，密码不写入本文件）"}
 - 角色：{role or "（待确认）"}
+- 使用端口：（待确认；验证配置/拓扑后写回，如 GE0/0/1 ↔ 上联SW2 GE0/0/2）
 {f"- 备注：{note}" if note else ""}
 
 # 拓扑关系
@@ -650,6 +651,100 @@ def context_for_model(max_devices: int = 8, max_chars: int = 4000) -> str:
     lines.append("操作某台设备前可 read_device_manual 读全文；"
                  "验证有效的配置用 update_device_manual_section 沉淀回本会话。")
     return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------- 全文直注（双轨知识库 · Wiki 轨）
+
+def _name_pattern(name: str) -> re.Pattern | None:
+    """设备名的命中正则：整词匹配，避免 SW1 吃掉 SW10、R1 吃掉 R12。
+
+    名字前后不能是字母/数字/下划线（"给SW1划vlan" 里的 SW1 能命中，
+    "SW10" 里的 "SW1" 不会误命中）。纯地址名（192.168.1.1_2001）同样适用。
+    """
+    name = (name or "").strip()
+    if not name:
+        return None
+    try:
+        return re.compile(rf"(?<![0-9A-Za-z_-]){re.escape(name)}(?![0-9A-Za-z_-])",
+                          re.IGNORECASE)
+    except re.error:
+        return None
+
+
+def mentioned_devices(query: str, session: str = "") -> list[str]:
+    """从用户输入里识别「提到了哪些设备」（按在 query 里出现的先后排序）。
+
+    名字来源 = 本会话技能目录（手册 ∪ 命令历史）∪ 注册表元数据（name/display/
+    host:port）。没有命中返回空列表——不要猜设备。
+    """
+    q = query or ""
+    if not q.strip():
+        return []
+    sid = session or ss.current()
+    candidates: list[str] = []
+    try:
+        candidates.extend(m["name"] for m in list_manuals(sid))
+        candidates.extend(history_only_devices(sid))
+    except Exception:  # noqa: BLE001  会话目录不可读 → 只剩注册表可查
+        pass
+    try:
+        from core import device_registry
+
+        for row in device_registry.session_devices(sid):
+            candidates.extend([row.get("name") or "", row.get("display") or ""])
+            if row.get("host") and row.get("port"):
+                candidates.append(f"{row['host']}:{row['port']}")
+    except Exception:  # noqa: BLE001  注册表不可用不阻断
+        pass
+
+    seen: set[str] = set()
+    hits: list[tuple[int, str]] = []
+    for name in dict.fromkeys(n.strip() for n in candidates if n and n.strip()):
+        if name in seen:
+            continue
+        seen.add(name)
+        pat = _name_pattern(name)
+        m = pat.search(q) if pat else None
+        if m:
+            hits.append((m.start(), name))
+    hits.sort()
+    return [name for _pos, name in hits]
+
+
+def full_manual_context(query: str, max_chars: int = 12000,
+                        session: str = "") -> str:
+    """把用户提到的设备的 SKILL.md **全文**拼进上下文（不经向量检索）。
+
+    双轨知识库的 Wiki 轨：设备/拓扑/手册这类强上下文内容不该做语义检索——
+    手册本来就短（多数 < 10KB），全量注入比检索更准确，也不会把别的设备
+    的段落错配过来。摘要（context_for_model）仍在系统提示词里覆盖全部设备，
+    这里只对「本轮提到的设备」补全文，两者互补。
+
+    Returns:
+        以「【设备手册全文直注」块组成的字符串；没有命中设备时返回空串
+        （不往提示词里塞噪声）。
+    """
+    hits = mentioned_devices(query, session)
+    if not hits:
+        return ""
+    blocks: list[str] = []
+    used = 0
+    for name in hits[:4]:          # 最多注入 4 台：再多说明用户在泛谈，靠摘要即可
+        text = (read_manual(name, session) or "").strip()
+        if not text:
+            continue
+        block = (f"【设备手册全文直注 · {name}】（用户本轮提到了这台设备；"
+                 f"本段是权威上下文，与其余记忆冲突时以本段为准）\n{text}")
+        if used >= max_chars:
+            break
+        if used + len(block) > max_chars:
+            block = block[:max_chars - used] + "\n…（手册过长已截断，全文用 read_device_manual 读取）"
+        blocks.append(block)
+        used += len(block) + 2
+    if not blocks:
+        return ""
+    return ("\n\n【命中的设备手册（双轨知识库 · Wiki 轨：用户提到的设备全文直注，"
+            "不经检索）】\n" + "\n\n".join(blocks) + "\n")
 
 
 # ---------------------------------------------------------------- 旧版迁移

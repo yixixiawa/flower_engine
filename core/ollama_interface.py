@@ -34,7 +34,10 @@ EMBED_MODEL = "nomic-embed-text"
 
 # ---------------------------------------------------------------- 集合名注册表
 KNOWLEDGE_COLLECTION = "huawei_devices"     # 知识库：设备介绍、配置说明
-TEMPLATE_COLLECTION = "command_templates"   # 命令模板：knowledge/command_templates.csv
+# 命令模板集合（已废弃写入方）：双轨知识库改造后，命令模板改由
+# core/template_search 规则匹配，不再建向量索引。集合名保留仅为兼容旧
+# data/Rag_data 库文件；老索引不会更新，删除该集合不影响任何功能。
+TEMPLATE_COLLECTION = "command_templates"
 
 class BatchedOllamaEmbeddingFunction(OllamaEmbeddingFunction):
     """按小批量切分调用的 Ollama Embedding 函数。

@@ -1,0 +1,14 @@
+{
+  "devices": {
+    "serial:COM3": {
+      "transport": "serial",
+      "host": "",
+      "port": 0,
+      "serial_port": "COM3",
+      "last_seen": "2026-12-02 02:11:09",
+      "count": 1,
+      "first_seen": "2026-12-02 02:11:09",
+      "name": "COM3-serial"
+    }
+  }
+}

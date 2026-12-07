@@ -22,6 +22,22 @@ def _devices_for_flood() -> list[dict]:
     return [d for d in device_registry.list_devices() if d.get("transport") == "telnet"]
 
 
+def _clamp_number(raw, low: float, high: float, default: float) -> float:
+    """把数值参数夹到安全区间；非法值退回默认（不让工具因参数崩掉）。
+
+    client.py 的 TOOL_CALL_TIMEOUT 是 60s 总超时，工具的 timeout 是**单条命令**
+    超时：每台设备约 9 条命令，timeout 不封顶时最坏 9×timeout 秒，客户端早已
+    超时返回，子进程却仍占着 Telnet 连接与线程池继续跑（悬挂）。
+    """
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if value != value or value in (float("inf"), float("-inf")):  # NaN / inf
+        return default
+    return max(low, min(value, high))
+
+
 def discover_topology(workers: int = 4, timeout: float = 25.0,
                       roots: str = "", save: bool = True,
                       devices: str = "") -> str:
@@ -57,11 +73,15 @@ def discover_topology(workers: int = 4, timeout: float = 25.0,
         if not devs:
             return f"指定的设备 {devices} 不在清单里。"
 
+    # 单条命令超时夹到 [3, 30]s；并发数夹到 [1, 8]。
+    # 上限低于 client 的 60s 总超时，避免客户端返回后子进程仍挂连接。
+    safe_timeout = _clamp_number(timeout, 3.0, 30.0, 25.0)
+    safe_workers = int(_clamp_number(workers, 1, 8, 4))
     root_list = [x.strip() for x in roots.split(",") if x.strip()] or None
     try:
         topo = topology_flood.discover(
             devs, roots=root_list,
-            workers=max(1, int(workers)), timeout=float(timeout), save=bool(save))
+            workers=safe_workers, timeout=safe_timeout, save=bool(save))
     except Exception as e:  # noqa: BLE001  工具不抛异常
         return f"拓扑泛洪失败：{type(e).__name__}: {e}"
 

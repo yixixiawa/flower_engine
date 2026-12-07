@@ -120,3 +120,93 @@ def test_classify_parts_report_each_subcommand():
 
 def test_empty_command_is_allow():
     assert cg.classify("")["level"] == cg.ALLOW
+
+
+# ---------------------------------------------------------------- 实验模式开关 fail-safe
+@pytest.mark.parametrize("value,expected", [
+    ("", False), ("0", False), ("false", False),
+    ("False", False), ("FALSE", False), ("off", False), ("no", False),
+    ("ture", False),                    # 拼写错误也必须关闭（fail-safe）
+    ("  ", False),
+    ("1", True), ("true", True), ("True", True), ("TRUE", True),
+    ("yes", True), ("on", True), (" 1 ", True),
+])
+def test_env_flag_is_failsafe(monkeypatch, value, expected):
+    """安全开关必须显式开启：大小写错误 / 拼错 / off/no 都不能降级 undo 硬闸。"""
+    monkeypatch.setenv("NETWORKCLAW_LAB_MODE", value)
+    assert cg._env_flag("NETWORKCLAW_LAB_MODE") is expected
+
+
+def test_experiment_mode_false_string_keeps_undo_blocked(monkeypatch):
+    """回归：`NETWORKCLAW_LAB_MODE=False` 曾经把 undo 从 block 静默降级为 confirm。"""
+    monkeypatch.setenv("NETWORKCLAW_LAB_MODE", "False")
+    # 用真实解析函数重设（模拟子进程启动时读环境变量）
+    cg.set_experiment_mode(cg._env_flag("NETWORKCLAW_LAB_MODE"))
+    assert cg.classify("undo vlan 2")["level"] == cg.BLOCK
+    assert cg.classify("no shutdown")["level"] == cg.BLOCK
+
+
+# ---------------------------------------------------------------- 实验模式开关 fail-safe
+@pytest.mark.parametrize("value,expected", [
+    ("", False), ("0", False), ("false", False),
+    ("False", False), ("FALSE", False), ("off", False), ("no", False),
+    ("ture", False),                    # 拼写错误也必须关闭（fail-safe）
+    ("  ", False),
+    ("1", True), ("true", True), ("True", True), ("TRUE", True),
+    ("yes", True), ("on", True), (" 1 ", True),
+])
+def test_env_flag_is_failsafe(monkeypatch, value, expected):
+    """安全开关必须显式开启：大小写错误 / 拼错 / off/no 都不能降级 undo 硬闸。"""
+    monkeypatch.setenv("NETWORKCLAW_LAB_MODE", value)
+    assert cg._env_flag("NETWORKCLAW_LAB_MODE") is expected
+
+
+def test_experiment_mode_false_string_keeps_undo_blocked(monkeypatch):
+    """回归：`NETWORKCLAW_LAB_MODE=False` 曾经把 undo 从 block 静默降级为 confirm。"""
+    monkeypatch.setenv("NETWORKCLAW_LAB_MODE", "False")
+    # 用真实解析函数重设（模拟子进程启动时读环境变量）
+    cg.set_experiment_mode(cg._env_flag("NETWORKCLAW_LAB_MODE"))
+    assert cg.classify("undo vlan 2")["level"] == cg.BLOCK
+    assert cg.classify("no shutdown")["level"] == cg.BLOCK
+
+
+# ---------------------------------------------------------------- 管道过滤必须随命令下发
+def test_split_commands_keeps_output_filter():
+    """`| include/exclude/begin` 是回显过滤，必须随命令下发（删掉会回显暴涨被截断）。"""
+    assert cg.split_commands("display current-configuration | include ssh") == [
+        "display current-configuration | include ssh"]
+    assert cg.split_commands("display ip interface brief | exclude down") == [
+        "display ip interface brief | exclude down"]
+
+
+def test_split_commands_pipe_not_treated_as_separator():
+    """管道不是命令分隔符：`display a | include x ; display b` 拆成两条，第一条带过滤。"""
+    assert cg.split_commands("display a | include x ; display b") == [
+        "display a | include x", "display b"]
+
+
+def test_pipe_does_not_change_risk_level():
+    """管道后是过滤参数，不参与风险裁决（display 仍 allow、undo 仍 block）。"""
+    assert cg.classify("display current-configuration | include ssh")["level"] == cg.ALLOW
+    assert cg.classify("undo vlan 2 | include x")["level"] == cg.BLOCK
+
+
+# ---------------------------------------------------------------- 管道过滤必须随命令下发
+def test_split_commands_keeps_output_filter():
+    """`| include/exclude/begin` 是回显过滤，必须随命令下发（删掉会回显暴涨被截断）。"""
+    assert cg.split_commands("display current-configuration | include ssh") == [
+        "display current-configuration | include ssh"]
+    assert cg.split_commands("display ip interface brief | exclude down") == [
+        "display ip interface brief | exclude down"]
+
+
+def test_split_commands_pipe_not_treated_as_separator():
+    """管道不是命令分隔符：`display a | include x ; display b` 拆成两条，第一条带过滤。"""
+    assert cg.split_commands("display a | include x ; display b") == [
+        "display a | include x", "display b"]
+
+
+def test_pipe_does_not_change_risk_level():
+    """管道后是过滤参数，不参与风险裁决（display 仍 allow、undo 仍 block）。"""
+    assert cg.classify("display current-configuration | include ssh")["level"] == cg.ALLOW
+    assert cg.classify("undo vlan 2 | include x")["level"] == cg.BLOCK

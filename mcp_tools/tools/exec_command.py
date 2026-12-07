@@ -52,7 +52,7 @@ def _run_parts(sess, command: str, timeout: int) -> list[tuple[str, str, bool]]:
 def exec_command(command: str, port: str, baudrate: int = DEFAULT_BAUDRATE,
                  confirm: bool = False, timeout: int = 20,
                  disable_paging: bool = True, session: str = "",
-                 confirmation_token: str = "") -> str:
+                 confirmation_token: str = "", session_mode: str = "") -> str:
     """通过串口（Console）在目标设备上执行一条命令。
 
     Args:
@@ -63,9 +63,11 @@ def exec_command(command: str, port: str, baudrate: int = DEFAULT_BAUDRATE,
         confirmation_token: GUI 用户确认后发放的一次性授权 token
         timeout: 等待回显的超时秒数，默认 20（ping 等耗时命令可加大）
         disable_paging: 是否自动关闭长回显分页，默认 true
+        session_mode: 由调用层（run_agent）按当前对话模式注入；"plan" 时只读硬闸
+            生效——分级为 confirm/block 的命令无条件拒绝。模型不要自行传此参数。
     """
     from core import device_conn
-    from core.command_guard import LEVEL_CN, audit, check
+    from core.command_guard import LEVEL_CN, audit, check, classify
 
     command = (command or "").strip()
     if not command:
@@ -74,6 +76,16 @@ def exec_command(command: str, port: str, baudrate: int = DEFAULT_BAUDRATE,
         return "port 不能为空，请先用 list_serial_ports 查询可用串口"
 
     port = port.strip().upper()
+    # 【plan 只读硬闸】与 Telnet 版同构：在 check() 之前拦截，不消费 token、不碰串口。
+    if (session_mode or "").strip().lower() == "plan":
+        from mcp_tools.tools.exec_telnet_command import _plan_guard
+
+        level = classify(command)["level"]
+        blocked = _plan_guard(command, level, "serial", port, confirm)
+        if blocked:
+            record_serial(port, command, level, confirm, False,
+                          result=blocked, session=session)
+            return blocked
     allowed, message, decision = check(
         command, confirmed=confirm, confirmation_token=confirmation_token,
         transport="serial", target=port, session=session)

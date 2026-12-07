@@ -84,14 +84,31 @@ def test_backup_provider_aliases(clean):
 
 
 def test_shipped_config_matches_builtin_names():
-    """仓库里的 config/llm.json 声明的提供方必须都能对上内置注册表（防漂移）。"""
+    """随仓库分发的 config/llm.example.json 必须能对上内置注册表（防漂移）。
+
+    注意：config/llm.json 被 .gitignore 忽略（可含密钥，仅存在于本机），
+    CI 的干净克隆上没有它——所以「随仓库分发」的配置是 llm.example.json，
+    必须校验它；本机的 llm.json 存在时才附加校验，且只校验名字不越界
+    （用户可以合法地删掉备用提供方）。
+    """
     from core.paths import BASE_DIR
 
-    data = json.loads((BASE_DIR / "config" / "llm.json").read_text(encoding="utf-8"))
     builtin = set(providers._builtin())
-    declared = set((data.get("providers") or {}))
-    assert declared <= builtin, f"配置里有内置不认识的提供方：{declared - builtin}"
-    assert {"glm-4.6", "kimi-k2.5"} <= declared
+
+    example = json.loads(
+        (BASE_DIR / "config" / "llm.example.json").read_text(encoding="utf-8")
+    )
+    declared = set(example.get("providers") or {})
+    assert declared <= builtin, f"样例配置里有内置不认识的提供方：{declared - builtin}"
+    assert {"glm-4.6", "kimi-k2.5"} <= declared, "样例配置缺少备用提供方 GLM / Kimi"
+
+    local = BASE_DIR / "config" / "llm.json"
+    if local.exists():
+        data = json.loads(local.read_text(encoding="utf-8"))
+        local_declared = set(data.get("providers") or {})
+        assert local_declared <= builtin, (
+            f"本机配置里有内置不认识的提供方：{local_declared - builtin}"
+        )
 
 
 # ---------------------------------------------------------------- 备用 Key

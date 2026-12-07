@@ -13,7 +13,11 @@ from tools.topo_extract import parse_topo
 BASE = Path(__file__).resolve().parent.parent
 BGP_TOPO = BASE / "data" / "ensp_labs" / "src" / "BGP-基本配置工程" / "paper" / "paper.topo"
 
-pytestmark = pytest.mark.skipif(not BGP_TOPO.exists(), reason="本地实验包缺失（gitignore）")
+# integration：依赖本地 eNSP 实验包（数百 MB，gitignore），CI 上排除；缺失时仍保留 skipif 兜底
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(not BGP_TOPO.exists(), reason="本地实验包缺失（gitignore）"),
+]
 
 
 def test_parse_bgp_topology():

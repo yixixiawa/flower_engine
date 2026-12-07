@@ -1,0 +1,2 @@
+2026-12-02 02:11:10 archive_failed transport=telnet target=10.0.0.54:2001 session=- executed=True command='display version' error=OSError: disk full
+2026-12-02 02:11:10 archive_failed transport=telnet target=10.0.0.54:2001 session=- executed=True command='display clock' error=OSError: disk full
