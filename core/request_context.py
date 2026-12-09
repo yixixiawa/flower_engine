@@ -1,0 +1,127 @@
+"""请求级上下文（fixplan1 Phase 3）：把「谁在替哪个会话/工作区干活」冻结下来。
+
+为什么需要这个模块
+------------------
+历史上 Agent 的会话身份靠 ``session_skills.current()`` 这个**进程级可变指针**
+提供。GUI 一切会话就改指针，正在跑的请求下次读指针时身份就变了：
+    · 系统提示词把**新会话**的设备手册注入到**旧会话**的请求里（串味）；
+    · 命令历史、Wiki 段落可能写进错误的会话目录。
+
+Phase 3 的强制规则（fixplan1 §Phase 3）：
+    GUI 当前会话只负责展示，不负责改变运行中 Agent 的身份。
+    每个 Agent Request 启动时创建一份**不可变** RequestContext，
+    后续 Skill / MCP / Device Registry / Memory 全部继承它。
+
+设计要点
+--------
+1. ``RequestContext`` 是 ``frozen=True`` 的 dataclass：字段一旦创建不可改。
+   需要变更语义时**新建**一个 context（context_version 递增），而不是原地改。
+2. 取消状态不放在 frozen 对象里，而按 ``request_id`` 存在模块级 registry。
+   这样 ``cancel()`` 不必破坏不可变性，也不会互相干扰——这是「请求取消机制」
+   的落点：取消 A 不影响 B。
+3. workspace_id 由 ``device_registry.workspace_for_session()`` 推导（显式传入
+   优先），与 Phase 2 的设备作用域解析保持同一套规则。
+4. 无 Qt / 无网络依赖，纯标准库，便于单测与打包（需进 spec hiddenimports）。
+"""
+from __future__ import annotations
+
+import itertools
+import threading
+import uuid
+from dataclasses import dataclass
+
+#: 进程内单调递增的上下文版本号。next() 在 CPython 下由 GIL 保证原子；
+#: 即便未来换解释器，版本号只用于「判断是否同一请求」的比较，偶发重复无副作用。
+_VERSION = itertools.count(1)
+
+#: request_id -> 取消事件。只在 cancel() 时惰性创建，未被取消的请求不占条目。
+_REGISTRY_LOCK = threading.Lock()
+_CANCEL_EVENTS: dict[str, threading.Event] = {}
+
+
+def _event_for(request_id: str) -> threading.Event:
+    with _REGISTRY_LOCK:
+        ev = _CANCEL_EVENTS.get(request_id)
+        if ev is None:
+            ev = threading.Event()
+            _CANCEL_EVENTS[request_id] = ev
+        return ev
+
+
+def cancel_request(request_id: str) -> None:
+    """按 request_id 取消请求（GUI 线程可直接调用，无需持有 context 对象）。
+
+    只标记该请求的取消事件，不影响其它请求。request_id 为空时无操作。
+    """
+    if request_id:
+        _event_for(str(request_id)).set()
+
+
+@dataclass(frozen=True)
+class RequestContext:
+    """一次 Agent 请求的不可变身份。
+
+    Attributes:
+        workspace_id: 工作区作用域（Phase 1/2 的 id）。
+        session_id: 会话标识；所有 Skill / 设备记忆路径都显式用它解析。
+        request_id: 请求唯一 ID，取消机制与日志关联都靠它。
+        context_version: 上下文版本；同一会话的两次请求版本不同。
+        device_id: 可选，本轮聚焦的设备（工具/拓扑可据此过滤）。
+    """
+
+    workspace_id: str
+    session_id: str
+    request_id: str
+    context_version: int
+    device_id: str = ""
+
+    @classmethod
+    def create(cls, session: str = "", workspace_id: str | None = None,
+               device_id: str = "", request_id: str = "") -> "RequestContext":
+        """创建一份新上下文（唯一入口）。
+
+        workspace_id 未显式给出时，由 session 反查；查不到落到 default，
+        与 Phase 2 ``workspace_for_session`` 的兜底一致，绝不隐式访问「全局设备」。
+        """
+        sid = str(session or "").strip() or "default"
+        ws = str(workspace_id).strip() if workspace_id else ""
+        if not ws:
+            try:
+                from core.device_registry import workspace_for_session
+
+                ws = workspace_for_session(sid)
+            except Exception:  # noqa: BLE001  台账不可用不能阻断提问
+                ws = "default"
+        return cls(
+            workspace_id=ws or "default",
+            session_id=sid,
+            request_id=str(request_id).strip() or uuid.uuid4().hex,
+            context_version=next(_VERSION),
+            device_id=str(device_id or "").strip(),
+        )
+
+    @property
+    def scope(self) -> str:
+        """可读的「工作区/会话」作用域标签（日志、报告用）。"""
+        return f"{self.workspace_id}/{self.session_id}"
+
+    def cancel(self) -> None:
+        """请求取消：只影响本 request_id，不动其它请求，也不改自身字段。"""
+        _event_for(self.request_id).set()
+
+    def cancelled(self) -> bool:
+        return _event_for(self.request_id).is_set()
+
+    def release(self) -> None:
+        """请求结束后释放取消条目，避免 registry 随请求数无限增长。"""
+        with _REGISTRY_LOCK:
+            _CANCEL_EVENTS.pop(self.request_id, None)
+
+    def as_dict(self) -> dict:
+        return {
+            "workspace_id": self.workspace_id,
+            "session_id": self.session_id,
+            "request_id": self.request_id,
+            "context_version": self.context_version,
+            "device_id": self.device_id,
+        }

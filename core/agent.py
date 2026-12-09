@@ -23,6 +23,7 @@ from collections.abc import Awaitable, Callable
 
 from core.llm_client import print_stats, stream_chat
 from core.providers import Provider, get_provider, vision_capable
+from core.request_context import RequestContext
 from core.vision import VISION_BRIDGE_PREFIX, build_user_content, describe_images
 
 SYSTEM_PROMPT = """你是 NetworkClaw 网络运维助手，服务对象是网络工程师。你可以调用以下工具：
@@ -278,34 +279,42 @@ def _flooded_topology_context(max_chars: int = 1200) -> str:
         return ""
 
 
-def _session_skill_context(max_chars: int = 4000) -> str:
+def _session_skill_context(max_chars: int = 4000, session: str = "") -> str:
     """注入「本会话已积累的设备技能」——按对话隔离的设备记忆。
 
     为什么不走向量库检索：手册按会话隔离（session/<sid>/skill/<设备>/），而
-    索引是全局单份，塞进去就会在切换会话后串味。因此这里直注当前会话的摘要，
+    索引是全局单份，塞进去就会在切换会话后串味。因此这里直注指定会话的摘要，
     全文按需用 MCP 工具 read_device_manual 读。
+
+    fixplan1 Phase 3：``session`` 必须来自冻结的 RequestContext。旧代码这里
+    不传参，内部回落 ``ss.current()`` 全局指针——GUI 切会话后正在跑的请求会
+    被注入**新会话**的技能，是真实的跨会话串味 bug。
     """
     try:
         from core import device_manual
 
-        return device_manual.context_for_model(max_chars=max_chars)
+        return device_manual.context_for_model(max_chars=max_chars, session=session)
     except Exception:
         return ""
 
 
-def _mentioned_manual_context(query: str, max_chars: int = 12000) -> str:
+def _mentioned_manual_context(query: str, max_chars: int = 12000,
+                              session: str = "") -> str:
     """注入「用户本轮提到的设备的 SKILL.md 全文」（双轨知识库 · Wiki 轨）。
 
     与摘要注入互补：摘要覆盖全会话所有设备（紧凑），全文只给本轮点名的设备
     （准确）。手册本来就短，全量注入比检索更可靠，也不会把别家设备的段落
     错配过来。没有提到设备时返回空串。
+
+    fixplan1 Phase 3：显式传 session，保证全文来自请求冻结的会话而非全局指针。
     """
     if not (query or "").strip():
         return ""
     try:
         from core import device_manual
 
-        return device_manual.full_manual_context(query, max_chars=max_chars)
+        return device_manual.full_manual_context(query, max_chars=max_chars,
+                                                 session=session)
     except Exception:
         return ""
 
@@ -332,17 +341,31 @@ class SessionDrifted(RuntimeError):
     用异常而非「返回中止文本」表达：正常返回值会被 ConversationService 包装成
     kind=agent/plan 的回答，进而被 worker 写进模型 history 和会话记录存盘，
     切回旧会话时模型会读到一条「任务已中止」的伪 assistant 消息，污染推理。
+
+    fixplan1 Phase 3 起，漂移判定以冻结的 RequestContext 为准：
+    - 请求携带 context 时，只看 context.cancelled()（GUI 切会话**不再**改动
+      运行中请求的身份与生命周期）；
+    - 未携带 context 的旧调用才回落 .current 指针比对，保持 CLI / 老测试兼容。
     """
 
 
-def _session_drifted(target: str) -> bool:
-    """目标会话已不是「当前会话」→ 本轮上下文已过期，应立即中止。
+class RequestCancelled(SessionDrifted):
+    """请求被显式取消（RequestContext.cancel()）——与「会话切换」区分开。"""
 
-    为什么在主循环里查而不只在入口查：一轮任务可能包含多轮工具调用（登录设备、
-    泛洪拓扑，动辄数十秒）。用户中途切换会话后，旧任务如果继续跑，会把命令历史
-    写进旧会话目录、把气泡发到已不显示的 sid——上下文被旧状态污染。
-    每轮工具调用前比对一次指针文件（session/.current），漂移即断，损失最小化。
+
+def _session_drifted(target: str, context: RequestContext | None = None) -> bool:
+    """本轮请求是否已失效，应立即中止。
+
+    Phase 3 优先级：
+    1. 携带 RequestContext → 只认冻结上下文自己的取消标志。GUI 切会话改的是
+       `.current` / `_pinned`（展示层状态），与本请求无关，绝不让它改变身份。
+    2. 无 context（旧 CLI / 测试调用）→ 回落 `.current` 指针比对，兼容旧行为。
+
+    在主循环里每轮查而不只在入口查：一轮任务可能包含多轮工具调用（登录设备、
+    泛洪拓扑，动辄数十秒），中途取消要尽快止损。
     """
+    if context is not None:
+        return context.cancelled()
     if not target or target == "default":
         return False  # default / 未指定会话的调用（测试、批量实验）不检查
     try:
@@ -370,8 +393,15 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
                     on_step: Callable[[dict], None] | None = None,
                     session: str = "",
                     mode: str = "",
-                    on_confirmation: Callable[[dict], Awaitable[str | None]] | None = None) -> str:
+                    on_confirmation: Callable[[dict], Awaitable[str | None]] | None = None,
+                    context: RequestContext | None = None) -> str:
     """带工具调用的问答循环，返回最终回答文本。
+
+    fixplan1 Phase 3：``context`` 是本轮请求的不可变身份（含 workspace_id /
+    session_id / request_id / context_version）。传入后，本轮所有会话相关的
+    读写（技能注入、手册全文、MCP 工具 session、取消检查）全部以它为唯一
+    来源；GUI 中途切会话不会影响本轮身份。未传时按 ``session`` 参数走旧路径，
+    保持 CLI / 批量实验 / 老测试的兼容性。
 
     Args:
         query: 用户问题
@@ -388,6 +418,12 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
         on_step: 每执行完一个工具回调一次，参数是
             {"round","tool","args","output"}——批量实验靠它把命令与回显写进运行日志
     """
+    # 【冻结身份】Phase 3：context 一旦传入，本轮会话身份只认它。session 参数
+    # 是旧调用路径的兼容入口；有 context 时一律以 context 为准，后续所有会话
+    # 相关读写都引用这两个局部变量，绝不回头读 .current / _pinned 全局指针。
+    sid = context.session_id if context is not None else str(session or "")
+    ws_id = context.workspace_id if context is not None else ""
+
     prov = provider if isinstance(provider, Provider) else get_provider(provider)
     hub_tools = hub.openai_tools() if hub is not None else []
     tools = list(hub_tools)
@@ -415,10 +451,10 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
             pass
         # 实测拓扑（LLDP/MAC 泛洪发现，比图片识读更可信）
         system_text += _flooded_topology_context()
-        # 本会话已积累的设备技能（按对话隔离，不与别处对话共享）
-        system_text += _session_skill_context()
-        # 用户本轮提到的设备 → SKILL.md 全文直注（双轨知识库 · Wiki 轨）
-        system_text += _mentioned_manual_context(query)
+        # 本会话已积累的设备技能：显式传冻结的 sid，不读全局指针（Phase 3）
+        system_text += _session_skill_context(session=sid)
+        # 用户本轮提到的设备 → SKILL.md 全文直注；同样绑定冻结的 sid
+        system_text += _mentioned_manual_context(query, session=sid)
     messages = [{"role": "system", "content": system_text}]
     messages.extend(history or [])
 
@@ -433,8 +469,17 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
             # 注入方是 agent 代码而非模型输出，模型无法绕过。
             args = {**args, "session_mode": "plan" if mode == "plan" else "agent"}
         if hub is not None and name in hub_names:
-            if session:
-                return await hub.call_tool(name, args, session=session)
+            # 【工具继承冻结身份】Phase 3：把本轮 RequestContext 的 session /
+            # workspace 显式注入工具参数（可信侧，模型无法伪造）。工具侧据此
+            # 把设备记忆、命令历史写到正确的作用域，即使 GUI 已切到别的会话。
+            # 模型可以在 args 里写 session/workspace_id，这里一律覆盖。
+            if context is not None:
+                trusted = {**args, "session": sid}
+                if ws_id:
+                    trusted["workspace_id"] = ws_id
+                return await hub.call_tool(name, trusted, session=sid)
+            if sid:
+                return await hub.call_tool(name, args, session=sid)
             return await hub.call_tool(name, args)
         if name == "search_knowledge":
             return await asyncio.to_thread(
@@ -457,11 +502,17 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
     messages.append({"role": "user", "content": text})
 
     for round_no in range(1, max_rounds + 1):
-        # 【会话一致性中断】每轮开始前比对当前会话指针：用户已切走 → 本轮上下文
-        # 过期，立即中止，避免旧任务继续往旧会话写历史/发气泡。
-        if _session_drifted(session):
-            print(f"\n[会话切换] 当前会话已从 {session!r} 切走，中止本轮任务")
-            raise SessionDrifted(f"会话已从 {session!r} 切走，本轮任务已中止")
+        # 【请求身份失效中断】每轮开始前检查：
+        # - 携带 context：只认它自己的取消标志（GUI 切会话改的是展示层指针，
+        #   不能中止或改写本请求）；取消 → RequestCancelled。
+        # - 无 context（旧路径）：回落 .current 指针比对，切走即中止。
+        if _session_drifted(sid, context):
+            if context is not None and context.cancelled():
+                print(f"\n[请求取消] {context.request_id} 已取消，中止本轮任务")
+                raise RequestCancelled(
+                    f"请求 {context.request_id} 已取消（会话 {sid!r}）")
+            print(f"\n[会话切换] 当前会话已从 {sid!r} 切走，中止本轮任务")
+            raise SessionDrifted(f"会话已从 {sid!r} 切走，本轮任务已中止")
         result = stream_chat(messages, tools=tools or None, show_thinking=show_thinking,
                              provider=prov, on_think=on_think, on_answer=on_answer)
 
@@ -509,8 +560,10 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": output})
 
     # 轮次用尽仍未收口：去掉工具再问一次，强制给出最终回答
-    if _session_drifted(session):
-        print(f"\n[会话切换] 当前会话已从 {session!r} 切走，中止本轮任务")
+    if _session_drifted(sid, context):
+        if context is not None and context.cancelled():
+            raise RequestCancelled(f"请求 {context.request_id} 已取消（会话 {sid!r}）")
+        print(f"\n[会话切换] 当前会话已从 {sid!r} 切走，中止本轮任务")
         return "（检测到会话已切换，本轮任务已中止；请在新会话中重新提问）"
     print(f"\n[已达最大工具轮次 {max_rounds}] 去掉工具，强制生成最终回答")
     result = stream_chat(messages, tools=None, show_thinking=show_thinking, provider=prov,

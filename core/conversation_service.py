@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from core.agent import PLAN_SYSTEM_PROMPT, run_agent
 from core.parallel import run_multimodal_parallel
 from core.providers import get_provider
+from core.request_context import RequestContext
 
 
 @dataclass
@@ -66,7 +67,8 @@ class ConversationService:
                   on_answer: Callable[[str], None] | None = None,
                   on_log: Callable[[str], None] | None = None,
                   on_confirmation: Callable[[dict], Awaitable[str | None]] | None = None,
-                  parallel: bool = False, stream: bool = True) -> ConversationResult:
+                  parallel: bool = False, stream: bool = True,
+                  context: RequestContext | None = None) -> ConversationResult:
         """Run one turn.
 
         Modes:
@@ -126,6 +128,8 @@ class ConversationService:
         # 统一入口：hub 为 None / 工具不可用时 run_agent 会自动只挂内置
         # search_knowledge（provider 不支持工具则退化为纯对话），不再回退独立 RAG。
         system_prompt = PLAN_SYSTEM_PROMPT if selected_mode == "plan" else None
+        # fixplan1 Phase 3：context 是本轮冻结身份，优先于 session 字符串。
+        # 调用方（GUI worker）每次提问创建一份，CLI 未传则走 session 旧路径。
         answer = await run_agent(
             text, self.hub, history=history, max_rounds=max_rounds,
             show_thinking=show_thinking, images=image_list or None,
@@ -133,9 +137,18 @@ class ConversationService:
             session=session, on_confirmation=on_confirmation,
             system_prompt=system_prompt,
             mode=selected_mode,
+            context=context,
         )
-        return ConversationResult(answer, {
+        meta = {
             "provider": pname,
             "model": prov.model,
             "kind": selected_mode,
-        })
+        }
+        if context is not None:
+            meta.update({
+                "request_id": context.request_id,
+                "context_version": context.context_version,
+                "workspace_id": context.workspace_id,
+                "session_id": context.session_id,
+            })
+        return ConversationResult(answer, meta)

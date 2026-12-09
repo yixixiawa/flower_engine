@@ -36,13 +36,14 @@ from dataclasses import dataclass, field
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from core.agent import SessionDrifted, run_agent
+from core.agent import RequestCancelled, SessionDrifted, run_agent
 from core.conversation_service import ConversationService
 from core.llama_start import find_mmproj, is_server_running, mmproj_hint
 from core.llm_client import ChatResult, ProviderError, set_stats_hook
 from core.local_service import LocalService
 from core.ollama_interface import check_embedder
 from core.parallel import run_multimodal_parallel
+from core.request_context import RequestContext, cancel_request
 from core.providers import (
     active_name,
     configured_providers,
@@ -162,6 +163,16 @@ class AgentWorker(QThread):
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(done.set)
                 loop.call_soon_threadsafe(self._cancel_confirmations)
+
+    def cancel_request(self, request_id: str) -> None:
+        """取消一个正在运行的请求（GUI 线程可安全调用，无需碰事件循环）。
+
+        fixplan1 Phase 3 的请求取消机制：只标记该 request_id 的取消事件，
+        Agent 在下一轮工具调用前检查并抛 RequestCancelled。
+        不影响其它会话/请求，也不改变运行中请求的身份。
+        """
+        if request_id:
+            cancel_request(request_id)
 
     def resolve_confirmation(self, request_id: str, approved: bool) -> None:
         """Resolve a GUI confirmation prompt from the main Qt thread."""
@@ -412,6 +423,11 @@ class AgentWorker(QThread):
         mode = ctx["mode"]
         pname = ctx["provider"]
         show_thinking = ctx["show_thinking"]
+        # 【RequestContext】Phase 3：本轮请求的不可变身份。GUI 侧 sid/mode/provider
+        # 变了也改不到它；后续 Skill / 手册 / MCP 工具 / 取消检查全以它为准。
+        # workspace_id 优先用提交任务时 GUI 显式带入的值，缺省由 session 反查。
+        request_ctx = RequestContext.create(
+            session=sid, workspace_id=str(p.get("workspace_id") or "") or None)
         self.sig_output_begin.emit(sid, "answer")
         # 【单一 try/finally 收口】从 get_provider 到视觉桥接到模型调用全部纳入保护。
         # 旧代码里 get_provider / 视觉桥接在 try 之外：一旦它们抛异常（提供方被删、
@@ -443,7 +459,11 @@ class AgentWorker(QThread):
             else:
                 answer, meta = await self._run_single(
                     sid, text, images, p, mode, pname, show_thinking,
-                    max_rounds=ctx["max_rounds"])
+                    max_rounds=ctx["max_rounds"], context=request_ctx)
+        except RequestCancelled as e:
+            # 显式取消：与「会话切换」分开记录，仍不写 history / 不发 answer_done。
+            self.sig_log.emit(f"[取消] {e}")
+            return
         except ProviderError as e:
             self.sig_error.emit(str(e))
             self.sig_log.emit("（本次不计入会话记录，可换提供方或检查密钥/网络后重试）")
@@ -459,26 +479,31 @@ class AgentWorker(QThread):
             self.sig_log.emit(traceback.format_exc())
             return
         finally:
-            # 所有路径（成功/ProviderError/其它异常/CancelledError）都收口：
-            # 冲刷节流缓冲、复位发送按钮、恢复状态栏。
+            # 所有路径（成功/取消/ProviderError/其它异常/CancelledError）都收口：
+            # 冲刷节流缓冲、复位发送按钮、恢复状态栏、释放本请求的取消条目。
             self._stream.flush(sid)
             self.sig_busy.emit(False)
             self.sig_state.emit("就绪")
+            request_ctx.release()
 
         meta = {**meta, "elapsed": round(time.time() - started, 1),
-            "mode": mode, "sid": sid, "question": text}
+            "mode": mode, "sid": sid, "question": text,
+            "request_id": request_ctx.request_id,
+            "context_version": request_ctx.context_version,
+            "workspace_id": request_ctx.workspace_id}
         self._last_answer = answer
         self.sig_answer_done.emit(answer, meta)
         self.submit("services") if False else None
 
     async def _run_single(self, sid: str, text: str, images: list[str], p: dict, mode: str,
                           pname: str, show_thinking: bool,
-                          max_rounds: int = 4) -> tuple[str, dict]:
+                          max_rounds: int = 4,
+                          context: RequestContext | None = None) -> tuple[str, dict]:
         service = ConversationService(self._hub)
         result = await service.run(
             text, mode=mode, provider=pname, history=self._history,
             images=images, max_rounds=max_rounds,
-            show_thinking=show_thinking, session=sid,
+            show_thinking=show_thinking, session=sid, context=context,
             on_think=lambda piece: self._on_think(sid, piece),
             on_answer=lambda piece: self._on_answer(sid, piece),
             on_log=self.sig_log.emit, on_confirmation=self._request_confirmation)

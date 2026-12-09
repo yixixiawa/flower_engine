@@ -1398,8 +1398,14 @@ class MainWindow(QMainWindow):
         self.input.clear()
         self.images.clear()
         self.attach_bar.update_items(self.images)
+        # Phase 3：把工作区归属随请求一起冻结进 RequestContext，避免运行中被切组影响。
+        try:
+            ws_id = self.workspaces.workspace_of(sid) or ""
+        except Exception:
+            ws_id = ""
         self.worker.submit(
             "ask", sid=sid, text=text, mode=mode,
+            workspace_id=ws_id,
             provider=self.provider_box.currentData(),
             parallel=(mode == "parallel"),
             parallel_providers=provs,

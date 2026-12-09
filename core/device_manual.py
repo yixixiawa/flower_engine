@@ -602,8 +602,9 @@ def _extract_meta(text: str) -> dict:
     return meta
 
 
-def context_for_model(max_devices: int = 8, max_chars: int = 4000) -> str:
-    """当前会话已积累的设备技能摘要（注入系统提示词）。
+def context_for_model(max_devices: int = 8, max_chars: int = 4000,
+                      session: str = "") -> str:
+    """某会话已积累的设备技能摘要（注入系统提示词）。
 
     为什么是「直注提示词」而不是「进向量库检索」：技能已按会话隔离，而向量库
     索引是全局单份——把手册塞进索引，切换会话后旧会话的手册仍会被检索出来，
@@ -611,12 +612,17 @@ def context_for_model(max_devices: int = 8, max_chars: int = 4000) -> str:
     因此手册改成「当前会话直注 + 按需 read_device_manual 读全文」：
     隔离是确定的，切换是瞬时的，也不占用检索名额。
 
+    作用域（fixplan1 Phase 3）：``session`` 显式给出时必须只用该会话——这是
+    Agent 请求冻结的 RequestContext.session_id，即使 GUI 已切到别的会话，
+    也不能把新会话的技能注入旧请求。缺省为空时仍回落 ``ss.current()``，
+    保持 CLI / 老调用方兼容。
+
     没有技能时返回空串——不往提示词里塞噪声。
     """
-    manuals = list_manuals()
+    sid = session or ss.current()
+    manuals = list_manuals(sid)
     if not manuals:
         return ""
-    sid = ss.current()
     lines = [f"【本会话已积累的设备技能 · 会话 {sid}】",
              "（仅当前对话可见；其他对话的设备记忆相互隔离，请勿假设别处也有）"]
     used = sum(len(x) for x in lines)
@@ -624,7 +630,7 @@ def context_for_model(max_devices: int = 8, max_chars: int = 4000) -> str:
     for i, m in enumerate(manuals):
         if listed >= max_devices:
             break
-        meta = _extract_meta(read_manual(m["name"]))
+        meta = _extract_meta(read_manual(m["name"], sid))
         head = (f"- {m['name']}"
                 + (f"｜{meta['model']}" if meta["model"] and "待确认" not in meta["model"] else "")
                 + (f"｜{meta['role']}" if meta["role"] and "待确认" not in meta["role"] else "")
