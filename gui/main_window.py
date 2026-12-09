@@ -58,6 +58,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.llama_start import find_mmproj, find_model
+from core.workspace_store import DEFAULT_ID, WorkspaceStore
 from core.paste_store import save_bytes
 from core.paths import BASE_DIR
 from core.session_skills import use_session as use_skill_session
@@ -407,6 +408,11 @@ class MainWindow(QMainWindow):
 
         self.store = SessionStore()
         self.store.load()
+        # 工作区只做会话的逻辑分组（不改 session/<sid>/ 目录），旧会话自动落默认组
+        self.workspaces = WorkspaceStore()
+        self.workspaces.adopt([s.sid for s in self.store.sessions])
+        self.workspaces.prune([s.sid for s in self.store.sessions])
+        self._active_workspace = DEFAULT_ID
         self.current_session = None
         self.images: list[str] = []
         self._pending_think: list[str] = []
@@ -518,7 +524,13 @@ class MainWindow(QMainWindow):
         new_btn.clicked.connect(lambda: self._new_session())
         layout.addWidget(new_btn)
 
-        label = QLabel("历史记录")
+        ws_btn = QPushButton("＋  新建工作区")
+        ws_btn.setObjectName("Secondary")
+        ws_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        ws_btn.clicked.connect(self._new_workspace)
+        layout.addWidget(ws_btn)
+
+        label = QLabel("工作区 / 历史记录")
         label.setObjectName("SidebarTitle")
         layout.addWidget(label)
 
@@ -527,6 +539,10 @@ class MainWindow(QMainWindow):
         self.session_list.rename_requested.connect(self._rename_session)
         self.session_list.delete_requested.connect(self._delete_session)
         self.session_list.pin_requested.connect(self._pin_session)
+        self.session_list.move_requested.connect(self._move_session_to_workspace)
+        self.session_list.workspace_rename_requested.connect(self._rename_workspace)
+        self.session_list.workspace_delete_requested.connect(self._delete_workspace)
+        self.session_list.workspace_new_requested.connect(self._new_workspace)
         layout.addWidget(self.session_list, 1)
 
         divider = QFrame()
@@ -1396,20 +1412,54 @@ class MainWindow(QMainWindow):
         # 此时也必须刷新，否则列表里残留已删除的项（表现为「删不掉」）
         self.session_list.blockSignals(True)
         self.session_list.clear()
+        # 工作区只是 sid 的逻辑分组：会话本体删掉后清掉悬空引用（不碰物理目录）
+        sids = [s.sid for s in self.store.sessions]
+        self.workspaces.prune(sids)
+        self.workspaces.adopt(sids)      # 旧会话/手工改 JSON 的会话自然落入默认工作区
+        groups = self.workspaces.all()
+        self.session_list.set_workspaces([(w.id, w.name) for w in groups])
+
         cur_sid = self.current_session.sid if self.current_session is not None else None
         bold = QFont()
         bold.setBold(True)
-        for s in self.store.sessions:
-            title = ("📌 " if s.pinned else "") + s.title
-            item = QListWidgetItem(f"{title}\n{s.preview}")
-            item.setToolTip(f"{title} ｜ {s.preview}")
-            item.setData(Qt.ItemDataRole.UserRole, s.sid)
-            item.setData(SessionList.PIN_ROLE, s.pinned)
-            if s.pinned:
-                item.setFont(bold)
-            self.session_list.addItem(item)
-            if s.sid == cur_sid:
-                self.session_list.setCurrentItem(item)
+        placed: set[str] = set()
+
+        def add_header(ws_id: str, name: str, count: int):
+            head = QListWidgetItem(f"▾ {name}   {count}")
+            head.setData(Qt.ItemDataRole.UserRole, "")   # 空 sid = 分组头，点击不切会话
+            head.setData(SessionList.WORKSPACE_ROLE, ws_id)
+            head.setToolTip(f"{name}（{count} 个会话，右键可重命名/删除）")
+            head.setFont(bold)
+            self.session_list.addItem(head)
+
+        for ws in groups:
+            members = [s for s in self.store.sessions if s.sid in ws.sessions]
+            add_header(ws.id, ws.name, len(members))
+            for s in members:
+                placed.add(s.sid)
+                title = ("📌 " if s.pinned else "") + s.title
+                item = QListWidgetItem(f"    {title}\n    {s.preview}")
+                item.setToolTip(f"[{ws.name}] {title} ｜ {s.preview}")
+                item.setData(Qt.ItemDataRole.UserRole, s.sid)
+                item.setData(SessionList.PIN_ROLE, s.pinned)
+                item.setData(SessionList.WORKSPACE_ROLE, ws.id)
+                if s.pinned:
+                    item.setFont(bold)
+                self.session_list.addItem(item)
+                if s.sid == cur_sid:
+                    self.session_list.setCurrentItem(item)
+
+        # 兜底：理论上 prune 后每条会话都归属某个工作区，这里防住历史脏数据
+        orphans = [s for s in self.store.sessions if s.sid not in placed]
+        if orphans:
+            add_header(DEFAULT_ID, "未分组", len(orphans))
+            for s in orphans:
+                item = QListWidgetItem(f"    {s.title}\n    {s.preview}")
+                item.setData(Qt.ItemDataRole.UserRole, s.sid)
+                item.setData(SessionList.WORKSPACE_ROLE, DEFAULT_ID)
+                self.session_list.addItem(item)
+                if s.sid == cur_sid:
+                    self.session_list.setCurrentItem(item)
         self.session_list.blockSignals(False)
         # 欢迎页的「最近会话」也跟同一份清单走（增删/改名/顶置后立即同步）
         self._refresh_welcome()
@@ -1499,6 +1549,8 @@ class MainWindow(QMainWindow):
         except Exception as e:  # noqa: BLE001  创建失败要给用户看得见的回退
             return None, f"{type(e).__name__}: {e}"
         self.current_session = session
+        # 新会话归入「当前正在看的工作区」（首次启动为默认工作区）
+        self.workspaces.move_session(session.sid, self._active_workspace)
         # 设备技能作用域跟到新会话（MCP 子进程每次工具调用前读 .current）
         self._apply_skill_session(session.sid)
         # 设备/拓扑页签是会话视图：新会话还没有自己的数据，作废旧页签缓存
@@ -1525,6 +1577,8 @@ class MainWindow(QMainWindow):
 
     def _on_session_clicked(self, item):
         sid = item.data(Qt.ItemDataRole.UserRole)
+        if not sid:      # 分组头：只展开/折叠的占位，不切换会话
+            return
         self._switch_session(sid)
 
     def _switch_session(self, sid: str):
@@ -1541,7 +1595,10 @@ class MainWindow(QMainWindow):
         if (old is not None and old.sid != sid and not old.records
                 and self.store.get(old.sid) is not None):
             self.store.delete(old.sid)
+            self.workspaces.remove_session(old.sid)
         self.current_session = session
+        # 记住当前工作区：接着「新建会话」时新会话归入同一分组
+        self._active_workspace = self.workspaces.workspace_of(sid)
         # 设备技能跟随对话切换（与 _new_session 同一入口）
         self._apply_skill_session(sid)
         # 设备/拓扑页签跟着会话换数据：作废旧页签缓存，正停在页签上就立刻重载
@@ -1580,6 +1637,7 @@ class MainWindow(QMainWindow):
             return
         was_current = self.current_session is not None and self.current_session.sid == sid
         self.store.delete(sid)
+        self.workspaces.remove_session(sid)   # 工作区只清引用，不删工作区本身
         if not was_current:
             self._refresh_session_list()
             return
@@ -1600,6 +1658,50 @@ class MainWindow(QMainWindow):
     def _pin_session(self, sid: str, pinned: bool):
         self.store.set_pinned(sid, pinned)
         self._refresh_session_list()
+
+    # ------------------------------------------------------------ 工作区
+    def _new_workspace(self):
+        name, ok = QInputDialog.getText(self, "新建工作区", "工作区名称：")
+        if not ok or not name.strip():
+            return
+        ws = self.workspaces.create(name)
+        if ws is None:
+            QMessageBox.information(self, "新建工作区", "该名称已存在或名称为空")
+            return
+        self._active_workspace = ws.id
+        self._refresh_session_list()
+
+    def _rename_workspace(self, ws_id: str):
+        ws = self.workspaces.get(ws_id)
+        if ws is None:
+            return
+        name, ok = QInputDialog.getText(self, "重命名工作区", "新名称：", text=ws.name)
+        if not ok or not name.strip():
+            return
+        if not self.workspaces.rename(ws_id, name):
+            QMessageBox.information(self, "重命名工作区", "名称无效或与已有工作区重名")
+            return
+        self._refresh_session_list()
+
+    def _delete_workspace(self, ws_id: str):
+        ws = self.workspaces.get(ws_id)
+        if ws is None:
+            return
+        n = len(ws.sessions)
+        tail = f"（其中 {n} 个会话将回到默认工作区，不会被删除）" if n else ""
+        if QMessageBox.question(self, "删除工作区",
+                                f"确定删除工作区「{ws.name}」？{tail}") \
+                != QMessageBox.StandardButton.Yes:
+            return
+        if not self.workspaces.delete(ws_id):
+            return
+        if self._active_workspace == ws_id:
+            self._active_workspace = DEFAULT_ID
+        self._refresh_session_list()
+
+    def _move_session_to_workspace(self, sid: str, ws_id: str):
+        if self.workspaces.move_session(sid, ws_id):
+            self._refresh_session_list()
 
     def _export_session(self):
         if self.current_session is None:

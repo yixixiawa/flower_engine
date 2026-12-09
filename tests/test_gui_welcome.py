@@ -26,6 +26,11 @@ def window(tmp_path, monkeypatch):
     import gui.main_window as mw
 
     monkeypatch.setattr(gs, "STORE_FILE", tmp_path / "sessions.json")
+    # 工作区文件也隔离：绝不能让测试污染真实 data/workspaces.json
+    import core.workspace_store as ws_mod
+
+    monkeypatch.setattr(mw, "WorkspaceStore",
+                        lambda: ws_mod.WorkspaceStore(tmp_path / "workspaces.json"))
     gs.STORE_FILE.write_text(json.dumps(
         {"version": 1, "sessions": [
             {"sid": "A", "title": "配置SW1",
@@ -58,12 +63,20 @@ def window(tmp_path, monkeypatch):
     w.close()
 
 
+def _session_items(w):
+    """侧边栏里所有会话项的 sid（跳过工作区分组头）。"""
+    from PyQt6.QtCore import Qt
+    return [w.session_list.item(i).data(Qt.ItemDataRole.UserRole)
+            for i in range(w.session_list.count())
+            if w.session_list.item(i).data(Qt.ItemDataRole.UserRole)]
+
+
 def test_startup_lands_on_welcome_not_any_session(window):
     from gui.main_window import PAGE_WELCOME
 
     assert window.current_session is None                      # 不持有任何会话
     assert window.chat_stack.currentIndex() == PAGE_WELCOME    # 落在欢迎页
-    assert window.session_list.count() == 2                    # 历史仍在侧边栏
+    assert _session_items(window) == ["A", "B"]                # 历史仍在侧边栏（分组头不算）
     assert window.session_list.currentItem() is None           # 但不选中任何一项
 
 
@@ -75,7 +88,11 @@ def test_welcome_lists_recent_sessions(window):
 def test_sidebar_click_opens_history(window):
     from gui.main_window import PAGE_CHAT
 
-    window._on_session_clicked(window.session_list.item(1))
+    from PyQt6.QtCore import Qt
+
+    b = next(window.session_list.item(i) for i in range(window.session_list.count())
+             if window.session_list.item(i).data(Qt.ItemDataRole.UserRole) == "B")
+    window._on_session_clicked(b)
     assert window.current_session.sid == "B"
     assert window.chat_stack.currentIndex() == PAGE_CHAT
     # 点击历史不新建：清单还是 A、B 两条

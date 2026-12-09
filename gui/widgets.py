@@ -442,20 +442,35 @@ class WelcomePage(QWidget):
 # ---------------------------------------------------------------- 侧边栏
 
 class SessionList(QListWidget):
-    """会话历史列表（右键可重命名 / 顶置 / 删除）"""
+    """会话历史列表：按工作区分组，右键可重命名 / 顶置 / 删除 / 移动。
+
+    分组头也是 item，但 ``UserRole`` 存 None、``WORKSPACE_ROLE`` 存工作区 id，
+    main_window 的点击槽据此区分「点会话」和「点分组头」。
+    """
 
     rename_requested = pyqtSignal(str)
     delete_requested = pyqtSignal(str)
     pin_requested = pyqtSignal(str, bool)  # (sid, 是否顶置)
+    move_requested = pyqtSignal(str, str)          # (sid, 目标工作区 id)
+    workspace_rename_requested = pyqtSignal(str)  # (工作区 id)
+    workspace_delete_requested = pyqtSignal(str)  # (工作区 id)
+    workspace_new_requested = pyqtSignal()
 
     #: 顶置状态存在这个角色里，菜单据此显示「顶置 / 取消顶置」
     PIN_ROLE = Qt.ItemDataRole.UserRole + 1
+    #: 分组头 item 的工作区 id（会话 item 为 None）
+    WORKSPACE_ROLE = Qt.ItemDataRole.UserRole + 2
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("SessionList")
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._menu)
+        self._workspaces: list[tuple[str, str]] = []   # [(id, name)]
+
+    def set_workspaces(self, workspaces: list[tuple[str, str]]) -> None:
+        """供右键「移动到工作区」子菜单使用；不触发重绘。"""
+        self._workspaces = list(workspaces)
 
     def _menu(self, pos):
         item = self.itemAt(pos)
@@ -466,12 +481,37 @@ class SessionList(QListWidget):
         # 先取出 sid / pinned 再建 lambda：菜单回调触发时 item 可能已被删除，
         # 直接捕获 item 引用会在延迟调用里踩到已释放的 C++ 对象
         sid = item.data(Qt.ItemDataRole.UserRole)
+        ws_id = item.data(self.WORKSPACE_ROLE)
+        if not sid and ws_id is not None:      # 分组头：UserRole 为空
+            menu = QMenu(self)
+            menu.addAction("重命名工作区", lambda: self.workspace_rename_requested.emit(ws_id))
+            menu.addAction("删除工作区（会话保留）",
+                           lambda: self.workspace_delete_requested.emit(ws_id))
+            menu.addSeparator()
+            menu.addAction("＋ 新建工作区", lambda: self.workspace_new_requested.emit())
+            menu.exec(self.mapToGlobal(pos))
+            return
+
+        if not sid:
+            return
         pinned = bool(item.data(self.PIN_ROLE))
+        current_ws = ws_id
 
         menu = QMenu(self)
         menu.addAction("重命名", lambda: self.rename_requested.emit(sid))
         menu.addAction("📌 取消顶置" if pinned else "📌 顶置",
                        lambda: self.pin_requested.emit(sid, not pinned))
+        # 移动到工作区：只列目标，当前工作区打勾但不重复可选项
+        move = menu.addMenu("移动到工作区")
+        for wid, name in self._workspaces:
+            if wid == current_ws:
+                action = move.addAction(f"✓ {name}")
+                action.setEnabled(False)
+            else:
+                move.addAction(name, lambda w=wid: self.move_requested.emit(sid, w))
+        move.addSeparator()
+        move.addAction("＋ 新建工作区…", lambda: self.workspace_new_requested.emit())
+        menu.addSeparator()
         menu.addAction("删除", lambda: self.delete_requested.emit(sid))
         menu.exec(self.mapToGlobal(pos))
 

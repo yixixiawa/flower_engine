@@ -28,6 +28,14 @@ def _isolate_session_roots(tmp_path, monkeypatch):
         monkeypatch.setattr(run_log, "LOG_ROOT", tmp_path / "run_logs")
     except Exception:
         pass
+    # 工作区归属也隔离：MainWindow 会在 __init__ 里读写 data/workspaces.json，
+    # 不隔离就会把测试用 sid 写进开发者机器的真实工作区分组。
+    try:
+        from core import workspace_store as wss
+
+        monkeypatch.setattr(wss, "STORE_FILE", tmp_path / "workspaces.json")
+    except Exception:
+        pass
     yield
     # 收尾：清掉进程内钉住的会话与指针缓存，避免污染同进程内的后续测试
     ss._pinned = None

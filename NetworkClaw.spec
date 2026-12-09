@@ -100,6 +100,7 @@ hiddenimports = [
     "core.net", "core.local_service", "core.device_conn",
     "core.screen_capture", "core.auto_topology", "core.device_registry",
     "core.device_manual", "core.topology_flood", "core.data_report",
+    "core.workspace_store",       # 工作区分组：刷新侧边栏时函数内导入，静态分析不可见
     # knowledge 包在 device_manual.skeleton() 里是函数内 try/except 导入，
     # 静态分析看不到；同时 knowledge/ 整体已作为 datas 打进包。
     "knowledge.device_profiles",
