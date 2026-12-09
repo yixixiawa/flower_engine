@@ -15,6 +15,11 @@
 
 跨进程说明：MCP 服务端是独立子进程，登记走「读-合并-原子替换写」，
 极端并发下最多丢一条记录，可接受；文件损坏时自动备份后重建。
+
+Phase 2 工作区隔离：设备身份键从全局 `host:port` 升级为
+`<workspace_id>::host:port`（串口同理），旧键自动迁入 default 工作区。
+未显式指定 workspace 时按 session 反查所属工作区；session 也没有时落到
+**default 工作区**（不是「全局设备列表」），杜绝跨环境隐式匹配。
 """
 from __future__ import annotations
 
@@ -30,6 +35,7 @@ from pathlib import Path
 
 from core.paths import BASE_DIR
 from core.file_lock import file_lock
+from core.workspace_store import DEFAULT_ID, WorkspaceStore
 
 INVENTORY_PATH = BASE_DIR / "data" / "device_inventory.json"
 ACCESS_PATH = BASE_DIR / "data" / "device_access.json"
@@ -37,6 +43,7 @@ ACCESS_PATH = BASE_DIR / "data" / "device_access.json"
 _LOCK = threading.Lock()
 PROBE_TIMEOUT = 2.0        # 单设备 TCP 探测超时（秒）
 PROBE_WORKERS = 16         # 并发探测线程数
+WORKSPACE_SEP = "::"       # key 前缀分隔符：<workspace_id>::<legacy key>
 
 
 # ---------------------------------------------------------------- 读写
@@ -95,17 +102,103 @@ def _write_json(path: Path, data) -> None:
     os.replace(tmp, path)
 
 
-# ---------------------------------------------------------------- 登记（MCP 服务端调用）
+# ---------------------------------------------------------------- 工作区作用域
+
+def _norm_ws(workspace_id) -> str:
+    ws = str(workspace_id or "").strip()
+    return ws or DEFAULT_ID
+
+
+def workspace_for_session(session: str = "", workspace_id: str | None = None) -> str:
+    """显式 workspace 优先；否则由 session 反查；都没有落到 default。
+
+    关键约束：没有 session 时**不**返回「全局设备列表」，而是明确的 default
+    工作区。旧数据迁入 default 后行为与升级前一致。
+    """
+    if workspace_id:
+        return _norm_ws(workspace_id)
+    if session:
+        try:
+            found = WorkspaceStore().workspace_of(str(session).strip())
+            if found:
+                return found
+        except Exception:  # noqa: BLE001  台账不可读不能拖垮工具调用
+            pass
+    return DEFAULT_ID
+
 
 def _device_key(transport: str, host: str = "", port: int = 0,
-                serial_port: str = "") -> str:
+                serial_port: str = "", workspace_id: str = DEFAULT_ID) -> str:
     if transport == "serial":
-        return f"serial:{serial_port}"
-    return f"{host}:{port}"
+        legacy = f"serial:{str(serial_port or '').strip().upper()}"
+    else:
+        legacy = f"{host}:{port}"
+    return f"{_norm_ws(workspace_id)}{WORKSPACE_SEP}{legacy}"
+
+
+def _split_key(key: str) -> tuple[str, str]:
+    text = str(key or "")
+    if WORKSPACE_SEP in text:
+        ws, rest = text.split(WORKSPACE_SEP, 1)
+        return _norm_ws(ws), rest
+    return DEFAULT_ID, text
+
+
+def _normalize_access(data: dict) -> dict:
+    """把旧版全局键迁入工作区键；字段类型错误逐条跳过，不拖垮整张表。"""
+    raw = data.get("devices") if isinstance(data, dict) else None
+    devices: dict = {}
+    if isinstance(raw, dict):
+        for key, entry in raw.items():
+            if not isinstance(entry, dict):
+                continue
+            old_ws, _legacy = _split_key(key)
+            ws = _norm_ws(entry.get("workspace_id") or old_ws)
+            canonical = _device_key(
+                entry.get("transport", "telnet"),
+                entry.get("host", ""), int(entry.get("port", 0) or 0),
+                entry.get("serial_port", ""), ws)
+            item = dict(entry)
+            item["workspace_id"] = ws
+            devices[canonical] = item
+    if isinstance(data, dict):
+        data["devices"] = devices
+        return data
+    return {"devices": devices}
+
+
+def _read_access() -> dict:
+    """读取并归一化访问台账（不写盘；下一次写操作会持久化迁移结果）。"""
+    return _normalize_access(_read_json(ACCESS_PATH, {"devices": {}}))
+
+
+def _devices_in(data: dict, workspace_id: str) -> dict:
+    prefix = f"{_norm_ws(workspace_id)}{WORKSPACE_SEP}"
+    return {k: v for k, v in (data.get("devices") or {}).items()
+            if str(k).startswith(prefix)}
+
+
+def migrate_legacy_devices() -> bool:
+    """把旧版全局设备键一次性迁入 default 工作区并返回是否发生了迁移。"""
+    try:
+        with file_lock(ACCESS_PATH), _LOCK:
+            raw = _read_json(ACCESS_PATH, {"devices": {}})
+            before = json.dumps(raw, sort_keys=True, ensure_ascii=False)
+            normalized = _normalize_access(raw)
+            if json.dumps(normalized, sort_keys=True, ensure_ascii=False) == before:
+                return False
+            _write_json(ACCESS_PATH, normalized)
+            return True
+    except Exception:  # noqa: BLE001  迁移失败不阻断功能，下次写会再试
+        return False
+
+
+# ---------------------------------------------------------------- 登记（MCP 服务端调用）
 
 
 def record_access(transport: str, host: str = "", port: int = 0,
-                  serial_port: str = "", name: str = "") -> None:
+                  serial_port: str = "", name: str = "",
+                  workspace_id: str | None = None, session: str = "") -> None:
     """记一笔「访问过该设备」。任何失败都静默——登记绝不能影响工具执行。
 
     Args:
@@ -113,12 +206,15 @@ def record_access(transport: str, host: str = "", port: int = 0,
         host/port: telnet 目标
         serial_port: 串口号（如 COM3）
         name: 可选的设备名（不知道就留空，展示时用地址代替）
+        workspace_id: 显式工作区；不传时按 session 反查，再退回 default
+        session: MCP 工具透传的会话标识，用于反查工作区
     """
     try:
+        ws = workspace_for_session(session, workspace_id)
         with file_lock(ACCESS_PATH), _LOCK:
-            data = _read_json(ACCESS_PATH, {"devices": {}})
+            data = _read_access()
             devices: dict = data.setdefault("devices", {})
-            key = _device_key(transport, host, port, serial_port)
+            key = _device_key(transport, host, port, serial_port, ws)
             now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             entry = devices.get(key) or {}
             entry.update({
@@ -126,6 +222,7 @@ def record_access(transport: str, host: str = "", port: int = 0,
                 "host": host or entry.get("host", ""),
                 "port": port or entry.get("port", 0),
                 "serial_port": serial_port or entry.get("serial_port", ""),
+                "workspace_id": ws,
             })
             if name and not entry.get("name"):
                 entry["name"] = name
@@ -167,7 +264,8 @@ def _unique_name(devices: dict, key: str, name: str,
 
 
 def bind_name(transport: str, name: str, host: str = "", port: int = 0,
-              serial_port: str = "") -> str:
+              serial_port: str = "", workspace_id: str | None = None,
+              session: str = "") -> str:
     """把设备名绑定到某个地址（模型为该设备建档时调用），返回**实际生效的名字**。
 
     绑定后，后续该地址的命令历史会自动归到这个名字的文件里，
@@ -175,26 +273,31 @@ def bind_name(transport: str, name: str, host: str = "", port: int = 0,
 
     返回实际名字很重要：请求的名字若已被**另一个地址**占用，这里会自动加
     `-<端口>` 后缀，调用方必须拿返回值去建档，否则手册与历史会落到两个目录。
+
+    同名判重只在**同一个工作区**内进行：A/B 两个工作区可以各有一台 SW1。
     """
     try:
         name = (name or "").strip()
         if not name:
             return ""
+        ws = workspace_for_session(session, workspace_id)
         # 绑定名会直接当目录名用：COM3 这类保留名先规范化成 COM3-serial，
         # 否则调用方拿返回值去建档时会被 safe_name 拒收（串口设备无法建档）。
         name = _serial_dirname(name)
         with file_lock(ACCESS_PATH), _LOCK:
-            data = _read_json(ACCESS_PATH, {"devices": {}})
+            data = _read_access()
             devices: dict = data.setdefault("devices", {})
-            key = _device_key(transport, host, port, serial_port)
+            key = _device_key(transport, host, port, serial_port, ws)
             entry = devices.get(key) or {}
-            name = _unique_name(devices, key, name, port=port, serial_port=serial_port)
+            scoped = _devices_in(data, ws)
+            name = _unique_name(scoped, key, name, port=port, serial_port=serial_port)
             entry.update({
                 "transport": transport,
                 "host": host or entry.get("host", ""),
                 "port": port or entry.get("port", 0),
                 "serial_port": serial_port or entry.get("serial_port", ""),
                 "name": name,
+                "workspace_id": ws,
             })
             entry.setdefault("last_seen", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
             entry.setdefault("count", 0)
@@ -233,28 +336,30 @@ def _serial_dirname(name: str) -> str:
 
 
 def resolve_name(transport: str, host: str = "", port: int = 0,
-                 serial_port: str = "") -> str:
+                 serial_port: str = "", workspace_id: str | None = None,
+                 session: str = "") -> str:
     """把「地址」解析成设备名（命令历史归档用，确定性、不依赖模型）。
 
-    优先级：访问登记里**绑定的名字** > 种子清单（host:port 匹配）> 地址兜底
+    优先级：本工作区访问登记里**绑定的名字** > 本工作区种子清单 > 地址兜底。
     串口通道没有清单概念，直接用 COM 口号。
 
     绑定优先于种子清单：绑定是「某个实验/某次建档」显式指定到 host:port 的，
     语义最具体；而种子清单是人工维护的静态默认，换拓扑（端口映射变了）之后
     反而会错配（实测 192.168.1.179:2000 在清单里是 R1，实际跑的是 LSW1）。
     """
+    ws = workspace_for_session(session, workspace_id)
     if transport == "serial":
         sp = (serial_port or "").strip().upper()
-        accesses = _read_json(ACCESS_PATH, {"devices": {}}).get("devices", {})
-        entry = accesses.get(_device_key("serial", serial_port=sp)) or {}
+        accesses = _read_access().get("devices", {})
+        entry = accesses.get(_device_key("serial", serial_port=sp,
+                                         workspace_id=ws)) or {}
         return _serial_dirname((entry.get("name") or sp or "unknown-serial").strip())
 
-    accesses = _read_json(ACCESS_PATH, {"devices": {}}).get("devices", {})
-    entry = accesses.get(_device_key("telnet", host, port)) or {}
+    accesses = _read_access().get("devices", {})
+    entry = accesses.get(_device_key("telnet", host, port, workspace_id=ws)) or {}
     if entry.get("name"):
         return str(entry["name"]).strip()
-    inventories = _inventory_devices()
-    for d in inventories:
+    for d in _inventory_devices(ws):
         if d["host"] == host and int(d["port"]) == int(port):
             return d["name"]
     raw = f"{host}_{port}" if port else (host or "unknown-device")
@@ -272,16 +377,18 @@ def resolve_name(transport: str, host: str = "", port: int = 0,
 #   这里提供唯一的解析入口：把任意写法解析成**一个确定的设备身份**，
 #   歧义时拒绝猜（返回候选），而不是随便挑一个写进别人的历史文件。
 
-def identities(session: str = "") -> list[dict]:
-    """当前可查询的设备身份表（种子清单 ∪ 访问登记 ∪ 会话技能目录）。
+def identities(session: str = "", workspace_id: str | None = None) -> list[dict]:
+    """当前工作区可查询的设备身份表（种子清单 ∪ 访问登记 ∪ 会话技能目录）。
 
-    每条含：name（canonical，可直接当目录名）/ key / transport / host / port /
-    serial_port / aliases（该设备的全部已知写法）/ sources（registry / skill）。
+    每条含：name（canonical，可直接当目录名）/ key / workspace_id / transport /
+    host / port / serial_port / aliases（全部已知写法）/ sources（registry / skill）。
     """
+    ws = workspace_for_session(session, workspace_id)
     rows: dict[str, dict] = {}
-    for d in list_devices():
+    for d in list_devices(ws):
         rows[d["key"]] = {
             "key": d["key"],
+            "workspace_id": ws,
             "name": _canonical_name(d),
             "display": d.get("name") or _display_name(d),
             "transport": d.get("transport", "telnet"),
@@ -308,8 +415,9 @@ def identities(session: str = "") -> list[dict]:
             rows[key]["sources"].add("skill")
         else:
             rows[f"skill:{n}"] = {
-                "key": "", "name": n, "display": n, "transport": "", "host": "",
-                "port": 0, "serial_port": "", "sources": {"skill"},
+                "key": "", "workspace_id": ws, "name": n, "display": n,
+                "transport": "", "host": "", "port": 0, "serial_port": "",
+                "sources": {"skill"},
             }
 
     for r in rows.values():
@@ -317,6 +425,9 @@ def identities(session: str = "") -> list[dict]:
         if r["key"]:
             al.add(r["key"])
             al.add(_sanitize_name(r["key"]))
+        # 工作区前缀进入 key 后，旧的地址兜底写法（10.0.0.1_2001）不能丢
+        if r["host"] and r["port"]:
+            al.add(_sanitize_name(f"{r['host']}_{r['port']}"))
         if r["host"]:
             al.add(r["host"])
             al.add(f"{r['host']}:{r['port']}" if r["port"] else r["host"])
@@ -349,7 +460,7 @@ def session_devices(sid: str) -> list[dict]:
         return []
 
     wanted = {_norm(n) for n in names if str(n or "").strip()}
-    rows = [r for r in identities(sid)
+    rows = [r for r in identities(sid, workspace_id=workspace_for_session(sid))
             if _norm(r.get("name")) in wanted or _norm(r.get("display", "")) in wanted]
     rows.sort(key=lambda r: str(r.get("name") or ""))
     return rows
@@ -364,25 +475,28 @@ def _brief(rows: list[dict], limit: int = 8) -> str:
     return "、".join(out) + ("…" if len(rows) > limit else "")
 
 
-def resolve_device(query: str, session: str = "") -> dict:
-    """把任意设备写法解析成唯一身份。
+def resolve_device(query: str, session: str = "",
+                   workspace_id: str | None = None) -> dict:
+    """把任意设备写法解析成**当前工作区**里的唯一身份。
 
     支持：设备名 / host:port / 裸 host / 端口号 / COM 口 / 由地址兜底生成的
     `192.168.1.1_2001` 形式，大小写不敏感。
 
     Returns:
-        成功 `{"ok": True, "name": ..., "key": ..., "aliases": [...], "matched": ...}`
+        成功 `{"ok": True, "name": ..., "key": ..., "workspace_id": ...,
+                "aliases": [...], "matched": ...}`
         失败 `{"ok": False, "reason": "empty"|"not_found"|"ambiguous",
                 "candidates": [...], "message": "..."}`
 
     歧义（同名两台设备、或端口号命中多台）**不猜**，交回候选让调用方决定。
+    不同工作区的同名/同地址设备互不可见，不靠 IP 或名字跨环境匹配。
     """
     q = str(query or "").strip()
     if not q:
         return {"ok": False, "reason": "empty", "candidates": [],
                 "message": "设备名不能为空"}
     qn = _norm(q)
-    rows = identities(session)
+    rows = identities(session, workspace_id)
 
     scored: list[tuple[int, dict, str]] = []
     for r in rows:
@@ -396,8 +510,10 @@ def resolve_device(query: str, session: str = "") -> dict:
             scored.append((85, r, "alias"))
         elif qn == _norm(r.get("host")) and r.get("host"):
             scored.append((75, r, "host"))
-        elif len(qn) >= 3 and not qn.isdigit() and any(
-                qn in a or (len(a) >= 3 and a in qn) for a in aliases if a):
+        elif (len(qn) >= 3 and not qn.isdigit()
+              and ":" not in qn and "." not in qn     # 地址写法不做模糊匹配，防跨环境误命中
+              and any(qn in a or (len(a) >= 3 and a in qn)
+                      for a in aliases if a)):
             scored.append((40, r, "fuzzy"))
 
     if not scored:
@@ -424,6 +540,7 @@ def resolve_device(query: str, session: str = "") -> dict:
 
     r, why = next(iter(uniq.values()))
     return {"ok": True, "name": r["name"], "key": r["key"], "matched": why,
+            "workspace_id": r.get("workspace_id", DEFAULT_ID),
             "transport": r.get("transport", ""), "host": r.get("host", ""),
             "port": r.get("port", 0), "serial_port": r.get("serial_port", ""),
             "aliases": r["aliases"], "sources": sorted(r["sources"])}
@@ -431,13 +548,23 @@ def resolve_device(query: str, session: str = "") -> dict:
 
 # ---------------------------------------------------------------- 清单合并
 
-def _inventory_devices() -> list[dict]:
+def _inventory_devices(workspace_id: str = DEFAULT_ID) -> list[dict]:
+    """种子清单（只读）。旧清单没有 workspace_id，整表迁入 default。"""
     data = _read_json(INVENTORY_PATH, {})
+    ws = _norm_ws(workspace_id)
+    root_ws = _norm_ws(data.get("workspace_id") or DEFAULT_ID)
     host = data.get("host", "")
     out = []
     for d in data.get("devices", []):
+        if not isinstance(d, dict):
+            continue
+        d_ws = _norm_ws(d.get("workspace_id") or root_ws)
+        if d_ws != ws:
+            continue
         out.append({
-            "key": _device_key("telnet", host, int(d.get("port", 0))),
+            "key": _device_key("telnet", host, int(d.get("port", 0)),
+                               workspace_id=d_ws),
+            "workspace_id": d_ws,
             "name": d.get("name", ""),
             "transport": "telnet",
             "host": host,
@@ -463,16 +590,18 @@ def _display_name(entry: dict) -> str:
     return entry.get("key", "未知设备")
 
 
-def list_devices() -> list[dict]:
-    """合并清单 = 种子清单 ∪ 访问记录（同 key 时以种子清单的元数据为准）。
+def list_devices(workspace_id: str | None = None) -> list[dict]:
+    """指定工作区的设备清单 = 种子清单 ∪ 访问记录（同 key 以种子元数据为准）。
 
-    返回字段：key / name / transport / host / port / serial_port / vendor /
-              model / type / manual / source / last_seen / access_count
+    不传 workspace_id 时落到 **default 工作区**，不再返回兼容所有环境的全局表。
+    返回字段：key / workspace_id / name / transport / host / port / serial_port /
+              vendor / model / type / manual / source / last_seen / access_count
     """
-    accesses = _read_json(ACCESS_PATH, {"devices": {}}).get("devices", {})
+    ws = workspace_for_session("", workspace_id)
+    accesses = _devices_in(_read_access(), ws)
 
     merged: dict[str, dict] = {}
-    for d in _inventory_devices():
+    for d in _inventory_devices(ws):
         merged[d["key"]] = {**d, "serial_port": "",
                             "last_seen": "", "access_count": 0}
 
@@ -481,12 +610,13 @@ def list_devices() -> list[dict]:
             merged[key]["last_seen"] = a.get("last_seen", "")
             merged[key]["access_count"] = int(a.get("count", 0))
             continue
-        entry = {"key": key,
+        entry = {"key": key, "workspace_id": ws,
                  "transport": a.get("transport", "telnet"),
                  "host": a.get("host", ""),
                  "port": int(a.get("port", 0) or 0),
                  "serial_port": a.get("serial_port", ""),
-                 "vendor": "", "model": "", "type": "", "manual": "",
+                 "vendor": a.get("vendor", ""), "model": a.get("model", ""),
+                 "type": a.get("type", ""), "manual": a.get("manual", ""),
                  "source": "access",
                  "last_seen": a.get("last_seen", ""),
                  "access_count": int(a.get("count", 0))}
@@ -497,6 +627,119 @@ def list_devices() -> list[dict]:
     items = list(merged.values())
     items.sort(key=lambda d: (d["source"] != "inventory", d.get("name", "")))
     return items
+
+
+# ---------------------------------------------------------------- 工作区级 API
+
+def get_device(workspace_id: str, device_id: str) -> dict | None:
+    """在指定工作区里按 key / 设备名 / canonical 名找一台设备。
+
+    找不到返回 None；**不会**退到别的工作区按同名/同 IP 猜。
+    """
+    ws = _norm_ws(workspace_id)
+    target = _norm(device_id)
+    for d in list_devices(ws):
+        legacy_key = _split_key(d["key"])[1]
+        addr = (f"{d.get('host')}:{d.get('port')}" if d.get("host") and d.get("port")
+                else d.get("serial_port", ""))
+        if (d["key"] == device_id or _norm(d.get("name")) == target
+                or _norm(_canonical_name(d)) == target
+                or _norm(legacy_key) == target or _norm(addr) == target):
+            return d
+    return None
+
+
+def register_device(workspace_id: str, device: dict) -> dict | None:
+    """在工作区里注册/更新一台设备（register_device 接口）。
+
+    `device` 支持 name / transport / host / port / serial_port / vendor /
+    model / type / manual；name 走与建档一致的绑名去重。种子清单只读，
+    这里只写运行期访问台账。
+    """
+    if not isinstance(device, dict):
+        return None
+    ws = _norm_ws(workspace_id)
+    transport = str(device.get("transport") or "telnet")
+    host = str(device.get("host") or "")
+    port = int(device.get("port", 0) or 0)
+    serial_port = str(device.get("serial_port") or "")
+    key = _device_key(transport, host, port, serial_port, ws)
+    name = str(device.get("name") or "").strip()
+    if name:
+        effective = bind_name(transport, name, host=host, port=port,
+                              serial_port=serial_port, workspace_id=ws)
+        if not effective:
+            return None
+        key = _device_key(transport, host, port, serial_port, ws)
+    try:
+        with file_lock(ACCESS_PATH), _LOCK:
+            data = _read_access()
+            entry = data.setdefault("devices", {}).get(key) or {}
+            for field in ("vendor", "model", "type", "manual"):
+                if field in device:
+                    entry[field] = str(device[field] or "")
+            entry.update({
+                "transport": transport, "host": host, "port": port,
+                "serial_port": serial_port, "workspace_id": ws,
+            })
+            entry.setdefault("last_seen", "")
+            entry.setdefault("count", 0)
+            entry.setdefault("first_seen", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            data["devices"][key] = entry
+            _write_json(ACCESS_PATH, data)
+    except Exception:  # noqa: BLE001  与 record_access 一致：登记失败不阻断
+        return None
+    return get_device(ws, key)
+
+
+def remove_device(workspace_id: str, device_id: str) -> bool:
+    """删除工作区里的运行期设备记录（种子清单条目只读，返回 False）。"""
+    ws = _norm_ws(workspace_id)
+    target = _norm(device_id)
+    key = ""
+    for d in list_devices(ws):
+        if (d["key"] == device_id or _norm(d.get("name")) == target
+                or _norm(_canonical_name(d)) == target):
+            key = d["key"]
+            break
+    if not key:
+        return False
+    try:
+        with file_lock(ACCESS_PATH), _LOCK:
+            data = _read_access()
+            devices = data.setdefault("devices", {})
+            if key not in devices:      # 种子清单不是本模块写的，不能删
+                return False
+            del devices[key]
+            _write_json(ACCESS_PATH, data)
+            return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def move_device(source_ws: str, target_ws: str, device_id: str) -> bool:
+    """把运行期设备记录从 source 工作区迁到 target（种子清单不可迁移）。"""
+    src = _norm_ws(source_ws)
+    dst = _norm_ws(target_ws)
+    if src == dst:
+        return True
+    dev = get_device(src, device_id)
+    if dev is None or dev.get("source") == "inventory":
+        return False
+    moved = register_device(dst, {
+        "name": dev.get("name", ""), "transport": dev.get("transport", "telnet"),
+        "host": dev.get("host", ""), "port": dev.get("port", 0),
+        "serial_port": dev.get("serial_port", ""), "vendor": dev.get("vendor", ""),
+        "model": dev.get("model", ""), "type": dev.get("type", ""),
+        "manual": dev.get("manual", ""),
+    })
+    if moved is None:
+        return False
+    if remove_device(src, dev["key"]):
+        return True
+    # 源端删除失败就回滚目标端，避免同一台设备同时出现在两个工作区
+    remove_device(dst, dev["key"])
+    return False
 
 
 # ---------------------------------------------------------------- 在线探测
@@ -524,9 +767,13 @@ def _probe_one(dev: dict) -> dict:
     return out
 
 
-def probe_all(devices: list[dict] | None = None) -> list[dict]:
-    """并发探测全部设备的在线状态（只读，不下发任何命令）"""
-    devs = devices if devices is not None else list_devices()
+def probe_all(devices: list[dict] | None = None,
+              workspace_id: str | None = None) -> list[dict]:
+    """并发探测设备在线状态（只读，不下发任何命令）。
+
+    未传 devices 时只探测指定工作区（默认 default）的设备。
+    """
+    devs = devices if devices is not None else list_devices(workspace_id)
     if not devs:
         return []
     with ThreadPoolExecutor(max_workers=min(PROBE_WORKERS, len(devs))) as pool:

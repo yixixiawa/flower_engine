@@ -51,8 +51,8 @@ def _archive(name_kwargs: dict, command: str, result: str, transport: str,
         # 被 block 拦截、confirm 未确认、连接失败也照样归档命令（便于诊断），
         # 但不能把它们写进设备清单——否则设备页会出现一堆从没连上的地址。
         if executed:
-            device_registry.record_access(transport, **name_kwargs)
-        name = device_registry.resolve_name(transport, **name_kwargs)
+            device_registry.record_access(transport, **name_kwargs, session=session)
+        name = device_registry.resolve_name(transport, **name_kwargs, session=session)
         path = device_manual.append_history(
             name, command, result, transport=transport, target=target,
             level=level, confirmed=confirmed, executed=executed, extra=extra,

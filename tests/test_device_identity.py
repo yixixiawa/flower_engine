@@ -258,3 +258,100 @@ def test_session_devices_scoped_to_skill_dirs(reg):
     # 另一个会话没有自己的记录 → 空；未打开会话（空 sid）→ 空
     assert reg.session_devices("sess-b") == []
     assert reg.session_devices("") == []
+
+
+# ---------------------------------------------------------------- Phase 2 工作区隔离
+
+def test_same_name_and_same_ip_in_two_workspaces(reg):
+    a = reg.bind_name("telnet", "SW1", host="10.0.0.1", port=2001,
+                      workspace_id="wsA")
+    b = reg.bind_name("telnet", "SW1", host="10.0.0.1", port=2001,
+                      workspace_id="wsB")
+    assert a == b == "SW1"          # 同名判重不再跨工作区
+    assert reg.resolve_device("SW1", workspace_id="wsA")["workspace_id"] == "wsA"
+    assert reg.resolve_device("SW1", workspace_id="wsB")["workspace_id"] == "wsB"
+    assert {d["workspace_id"] for d in reg.list_devices("wsA")} == {"wsA"}
+    assert {d["workspace_id"] for d in reg.list_devices("wsB")} == {"wsB"}
+
+
+def test_workspace_a_cannot_read_or_modify_b(reg):
+    reg.register_device("wsA", {"name": "SW1", "host": "10.0.0.1", "port": 2001,
+                                "vendor": "A"})
+    reg.register_device("wsB", {"name": "SW1", "host": "10.0.0.2", "port": 2001,
+                                "vendor": "B"})
+    assert reg.get_device("wsA", "SW1")["vendor"] == "A"
+    assert reg.get_device("wsB", "SW1")["vendor"] == "B"
+    assert not reg.resolve_device("10.0.0.2:2001", workspace_id="wsA")["ok"]
+
+    assert reg.remove_device("wsA", "SW1") is True
+    assert reg.get_device("wsA", "SW1") is None
+    assert reg.get_device("wsB", "SW1")["vendor"] == "B"   # 删 A 不影响 B
+
+
+def test_same_ip_port_registration_does_not_overwrite_other_workspace(reg):
+    reg.register_device("wsA", {"name": "A设备", "host": "10.0.0.1", "port": 2001,
+                                "model": "MODEL-A"})
+    reg.register_device("wsB", {"name": "B设备", "host": "10.0.0.1", "port": 2001,
+                                "model": "MODEL-B"})
+    assert reg.get_device("wsA", "10.0.0.1:2001")["model"] == "MODEL-A"
+    assert reg.get_device("wsB", "10.0.0.1:2001")["model"] == "MODEL-B"
+
+
+def test_device_move_between_workspaces(reg):
+    reg.register_device("wsA", {"name": "SW1", "host": "10.0.0.1", "port": 2001,
+                                "model": "S5700"})
+    assert reg.move_device("wsA", "wsB", "SW1") is True
+    assert reg.get_device("wsA", "SW1") is None
+    moved = reg.get_device("wsB", "SW1")
+    assert moved is not None and moved["model"] == "S5700"
+    assert moved["workspace_id"] == "wsB"
+
+
+def test_workspace_is_derived_from_session(reg):
+    from core.workspace_store import WorkspaceStore
+
+    store = WorkspaceStore()
+    ws = store.create("隔离环境", ["sess-x"])
+    assert ws is not None
+    reg.bind_name("telnet", "SW9", host="10.9.9.9", port=2009,
+                  session="sess-x")
+
+    found = reg.resolve_device("SW9", session="sess-x")
+    assert found["ok"] and found["workspace_id"] == ws.id
+    assert not reg.resolve_device("SW9")["ok"]        # 未指定会话 → default，看不到隔离环境
+    assert all(d["workspace_id"] == "default" for d in reg.list_devices())
+
+
+def test_legacy_global_device_keys_migrate_to_default(reg):
+    reg.ACCESS_PATH.write_text(json.dumps({
+        "devices": {
+            "10.0.0.1:2001": {"transport": "telnet", "host": "10.0.0.1",
+                              "port": 2001, "name": "旧设备", "count": 1},
+            "serial:COM3": {"transport": "serial", "serial_port": "COM3",
+                            "name": "COM3-serial", "count": 2},
+        }
+    }), encoding="utf-8")
+
+    assert reg.migrate_legacy_devices() is True
+    raw = json.loads(reg.ACCESS_PATH.read_text(encoding="utf-8"))["devices"]
+    assert set(raw) == {"default::10.0.0.1:2001", "default::serial:COM3"}
+    assert all(e["workspace_id"] == "default" for e in raw.values())
+    assert reg.resolve_device("旧设备")["ok"]
+    assert reg.resolve_device("COM3")["name"] == "COM3-serial"
+    assert reg.migrate_legacy_devices() is False  # 幂等
+
+
+def test_archive_registers_device_into_session_workspace(reg):
+    """MCP 归档链路必须把 session 透传到登记，否则设备会落进 default。"""
+    from core.workspace_store import WorkspaceStore
+    from mcp_tools.tools._archive import record_telnet
+
+    store = WorkspaceStore()
+    ws = store.create("归档环境", ["sess-y"])
+    assert ws is not None
+    record_telnet("10.7.7.7", 2001, "display version", "allow",
+                  True, True, result="ok", session="sess-y")
+
+    dev = reg.get_device(ws.id, "10.7.7.7:2001")
+    assert dev is not None and dev["workspace_id"] == ws.id
+    assert reg.get_device("default", "10.7.7.7:2001") is None

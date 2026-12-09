@@ -592,7 +592,8 @@ class AgentWorker(QThread):
                 devs = [d for d in device_registry.session_devices(session)
                         if d.get("transport") == "telnet" and d.get("host")]
             else:
-                devs = [d for d in device_registry.list_devices()
+                ws = device_registry.workspace_for_session(session)
+                devs = [d for d in device_registry.list_devices(ws)
                         if d.get("transport") == "telnet"]
             if keys:
                 picked = [d for d in devs

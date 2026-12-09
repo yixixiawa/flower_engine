@@ -12,12 +12,14 @@ from mcp_tools.tools import _bootstrap  # noqa: F401  (sys.path 兜底)
 DEFAULT_TELNET_PORT = 23
 
 
-def check_telnet(host: str, port: int = DEFAULT_TELNET_PORT) -> str:
+def check_telnet(host: str, port: int = DEFAULT_TELNET_PORT,
+                 session: str = "") -> str:
     """探测目标设备的 Telnet 端口是否可达（只读，不会下发任何配置命令）。
 
     Args:
         host: 设备 IP 或主机名，例如 192.168.183.200
         port: Telnet 端口，默认 23
+        session: 会话标识（由客户端可信注入），用于把设备登记到正确工作区
     """
     if not (host or "").strip():
         return "host 不能为空"
@@ -34,5 +36,6 @@ def check_telnet(host: str, port: int = DEFAULT_TELNET_PORT) -> str:
     # 探测成功即登记访问：后续命令历史才能把 host:port 归到正确设备名下
     from core.device_registry import record_access
 
-    record_access("telnet", host=info["host"], port=info["port"])
+    record_access("telnet", host=info["host"], port=info["port"],
+                  session=session)
     return f"{info['host']}:{info['port']} 端口可达（耗时 {info['elapsed']}s）。banner：{banner}"

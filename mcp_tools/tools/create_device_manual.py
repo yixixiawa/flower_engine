@@ -34,6 +34,7 @@ def create_device_manual(device: str, vendor: str = "", model: str = "",
         note: 备注
         transport/host/port/serial_port: 可选，用于把设备名绑定到地址（绑定后命令历史
             会自动归到该设备名下，例如 host=192.168.10.128 port=2003）
+        session: 会话标识（客户端可信注入），绑定与设备身份归到该会话所属工作区
     """
     from core import device_manual, device_registry, session_skills
     from mcp_tools.tools._manual_common import truncate_manual, where
@@ -52,7 +53,7 @@ def create_device_manual(device: str, vendor: str = "", model: str = "",
     if transport in ("telnet", "serial"):
         effective = device_registry.bind_name(
             transport, requested, host=host, port=int(port or 0),
-            serial_port=serial_port)
+            serial_port=serial_port, session=session)
         if effective:
             if effective.lower() != requested.lower():
                 renamed = (f"注意：名字「{requested}」已被另一台设备占用，"
