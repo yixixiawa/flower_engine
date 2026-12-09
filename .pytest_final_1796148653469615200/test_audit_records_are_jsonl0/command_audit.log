@@ -1,1 +1,0 @@
-{"time": "2026-12-02T02:10:58", "transport": "serial", "target": "COM3", "command": "sysname SW1", "level": "confirm", "confirmed": true, "executed": true, "reason": "配置类", "extra": ""}

@@ -1,2 +1,0 @@
-{"time": "2026-12-02T02:10:58", "transport": "telnet", "target": "1.1.1.1:23", "command": "cmd 18", "level": "allow", "confirmed": false, "executed": true, "reason": "只读", "extra": ""}
-{"time": "2026-12-02T02:10:58", "transport": "telnet", "target": "1.1.1.1:23", "command": "cmd 19", "level": "allow", "confirmed": false, "executed": true, "reason": "只读", "extra": ""}

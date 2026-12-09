@@ -67,10 +67,12 @@ skills/
 # pytest 临时目录（--basetemp 每次唯一路径，调试时会残留；绝不能入库）
 .pytest_cache/
 .pytest_*/
-.pytest_full.log
+.pytest_*.log
 
 # 密钥相关：不得提交（参考 config/llm.example.json 与 .env.example 自行创建）
 .env
 config/llm.json
 .venv
 docs
+
+MD
