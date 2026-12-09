@@ -58,7 +58,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.llama_start import find_mmproj, find_model
-from core.workspace_store import DEFAULT_ID, WorkspaceStore
+from core.workspace_store import DEFAULT_ID, WorkspaceStorageError, WorkspaceStore
 from core.paste_store import save_bytes
 from core.paths import BASE_DIR
 from core.session_skills import use_session as use_skill_session
@@ -86,6 +86,9 @@ LOG_TAIL_LINES = 5000
 #: 主区堆栈索引：0 = 欢迎页（未打开任何会话），1 = 对话页
 PAGE_WELCOME = 0
 PAGE_CHAT = 1
+
+#: 工作区落盘失败时的返回值哨兵（与 create/rename/delete 的 None/False 区分）
+_WS_IO_FAILED = object()
 
 
 class _LogEmitter(QObject):
@@ -410,8 +413,8 @@ class MainWindow(QMainWindow):
         self.store.load()
         # 工作区只做会话的逻辑分组（不改 session/<sid>/ 目录），旧会话自动落默认组
         self.workspaces = WorkspaceStore()
-        self.workspaces.adopt([s.sid for s in self.store.sessions])
-        self.workspaces.prune([s.sid for s in self.store.sessions])
+        self._ws_io(self.workspaces.adopt, [s.sid for s in self.store.sessions])
+        self._ws_io(self.workspaces.prune, [s.sid for s in self.store.sessions])
         self._active_workspace = DEFAULT_ID
         self.current_session = None
         self.images: list[str] = []
@@ -1414,8 +1417,8 @@ class MainWindow(QMainWindow):
         self.session_list.clear()
         # 工作区只是 sid 的逻辑分组：会话本体删掉后清掉悬空引用（不碰物理目录）
         sids = [s.sid for s in self.store.sessions]
-        self.workspaces.prune(sids)
-        self.workspaces.adopt(sids)      # 旧会话/手工改 JSON 的会话自然落入默认工作区
+        self._ws_io(self.workspaces.prune, sids)
+        self._ws_io(self.workspaces.adopt, sids)   # 旧会话自然落入默认工作区
         groups = self.workspaces.all()
         self.session_list.set_workspaces([(w.id, w.name) for w in groups])
 
@@ -1595,7 +1598,7 @@ class MainWindow(QMainWindow):
         if (old is not None and old.sid != sid and not old.records
                 and self.store.get(old.sid) is not None):
             self.store.delete(old.sid)
-            self.workspaces.remove_session(old.sid)
+            self._ws_io(self.workspaces.remove_session, old.sid)
         self.current_session = session
         # 记住当前工作区：接着「新建会话」时新会话归入同一分组
         self._active_workspace = self.workspaces.workspace_of(sid)
@@ -1637,7 +1640,7 @@ class MainWindow(QMainWindow):
             return
         was_current = self.current_session is not None and self.current_session.sid == sid
         self.store.delete(sid)
-        self.workspaces.remove_session(sid)   # 工作区只清引用，不删工作区本身
+        self._ws_io(self.workspaces.remove_session, sid)   # 工作区只清引用，不删工作区本身
         if not was_current:
             self._refresh_session_list()
             return
@@ -1660,11 +1663,30 @@ class MainWindow(QMainWindow):
         self._refresh_session_list()
 
     # ------------------------------------------------------------ 工作区
+    def _ws_io(self, fn, *args, **kwargs):
+        """工作区写操作的 GUI 边界：落盘失败必须让用户看见，不能静默吞掉。"""
+        try:
+            return fn(*args, **kwargs)
+        except WorkspaceStorageError as exc:
+            QMessageBox.warning(self, "工作区保存失败",
+                                f"工作区数据未能写入磁盘：\n{exc}\n本次修改未生效。")
+            return _WS_IO_FAILED
+
+    @property
+    def _active_workspace(self) -> str:
+        return self.workspaces.active_workspace_id
+
+    @_active_workspace.setter
+    def _active_workspace(self, ws_id: str):
+        self._ws_io(self.workspaces.set_active, ws_id)
+
     def _new_workspace(self):
         name, ok = QInputDialog.getText(self, "新建工作区", "工作区名称：")
         if not ok or not name.strip():
             return
-        ws = self.workspaces.create(name)
+        ws = self._ws_io(self.workspaces.create, name)
+        if ws is _WS_IO_FAILED:
+            return
         if ws is None:
             QMessageBox.information(self, "新建工作区", "该名称已存在或名称为空")
             return
@@ -1678,7 +1700,10 @@ class MainWindow(QMainWindow):
         name, ok = QInputDialog.getText(self, "重命名工作区", "新名称：", text=ws.name)
         if not ok or not name.strip():
             return
-        if not self.workspaces.rename(ws_id, name):
+        renamed = self._ws_io(self.workspaces.rename, ws_id, name)
+        if renamed is _WS_IO_FAILED:
+            return
+        if not renamed:
             QMessageBox.information(self, "重命名工作区", "名称无效或与已有工作区重名")
             return
         self._refresh_session_list()
@@ -1693,14 +1718,16 @@ class MainWindow(QMainWindow):
                                 f"确定删除工作区「{ws.name}」？{tail}") \
                 != QMessageBox.StandardButton.Yes:
             return
-        if not self.workspaces.delete(ws_id):
+        deleted = self._ws_io(self.workspaces.delete, ws_id)
+        if deleted is _WS_IO_FAILED or not deleted:
             return
         if self._active_workspace == ws_id:
             self._active_workspace = DEFAULT_ID
         self._refresh_session_list()
 
     def _move_session_to_workspace(self, sid: str, ws_id: str):
-        if self.workspaces.move_session(sid, ws_id):
+        moved = self._ws_io(self.workspaces.move_session, sid, ws_id)
+        if moved is not _WS_IO_FAILED and moved:
             self._refresh_session_list()
 
     def _export_session(self):
