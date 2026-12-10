@@ -15,11 +15,17 @@ from mcp_tools.tools import _bootstrap  # noqa: F401  (sys.path 兜底)
 MAX_REPORT_CHARS = 8000
 
 
-def _devices_for_flood() -> list[dict]:
-    """取可泛洪的设备（当前只支持 Telnet 通道；串口需要用户给 COM 口）。"""
+def _devices_for_flood(session: str = "") -> list[dict]:
+    """取可泛洪的设备（当前只支持 Telnet 通道；串口需要用户给 COM 口）。
+
+    Phase 4：按 session 反查工作区取设备，不再读全局清单——
+    否则 A 工作区的设备会被 B 工作区的泛洪发现扫到。
+    """
     from core import device_registry
 
-    return [d for d in device_registry.list_devices() if d.get("transport") == "telnet"]
+    ws = device_registry.workspace_for_session(session)
+    return [d for d in device_registry.list_devices(ws)
+            if d.get("transport") == "telnet"]
 
 
 def _clamp_number(raw, low: float, high: float, default: float) -> float:
@@ -40,7 +46,7 @@ def _clamp_number(raw, low: float, high: float, default: float) -> float:
 
 def discover_topology(workers: int = 4, timeout: float = 25.0,
                       roots: str = "", save: bool = True,
-                      devices: str = "") -> str:
+                      devices: str = "", session: str = "") -> str:
     """泛洪探测各设备，自动发现链路与上下级关系，并生成拓扑图。
 
     **做什么**：对每台设备建立独立连接，依次下发只读命令
@@ -59,11 +65,12 @@ def discover_topology(workers: int = 4, timeout: float = 25.0,
         timeout: 单条命令超时秒数，默认 25
         roots: 指定根/核心设备（逗号分隔，如 "R1"）。留空则按「没有上行邻居」自动判定
         save: 是否把结果落盘到 data/topology_discovered.json（默认 True，便于复用）
-        devices: 只探测指定设备（逗号分隔，如 "SW1,SW2"）。留空探测清单里全部 Telnet 设备
+        devices: 只探测指定设备（逗号分隔，如 "SW1,SW2"）。留空探测本会话工作区的全部 Telnet 设备
+        session: 会话标识（由客户端可信注入），设备作用域与快照归属都按它隔离
     """
     from core import topology_flood
 
-    devs = _devices_for_flood()
+    devs = _devices_for_flood(session)
     if not devs:
         return ("没有可泛洪的设备：data/device_inventory.json 里没有 Telnet 设备。"
                 "（串口设备需要先由用户提供 COM 口信息）")
@@ -81,7 +88,8 @@ def discover_topology(workers: int = 4, timeout: float = 25.0,
     try:
         topo = topology_flood.discover(
             devs, roots=root_list,
-            workers=safe_workers, timeout=safe_timeout, save=bool(save))
+            workers=safe_workers, timeout=safe_timeout, save=bool(save),
+            session=session)
     except Exception as e:  # noqa: BLE001  工具不抛异常
         return f"拓扑泛洪失败：{type(e).__name__}: {e}"
 
@@ -90,18 +98,24 @@ def discover_topology(workers: int = 4, timeout: float = 25.0,
         report = report[:MAX_REPORT_CHARS] + f"\n...（报告共 {len(report)} 字，已截断）"
     tail = ""
     if save:
-        tail = ("\n\n（已落盘到 data/topology_discovered.json，"
-                "下次可直接用 load_discovered_topology 复用）")
-        # 会话副本：GUI 的拓扑页签按会话隔离，只读 session/<sid>/ 下的这一份。
-        # MCP 子进程每次工具调用前都会读会话指针，这里能拿到当前 sid。
-        try:
-            from core.session_skills import current, session_dir
+        if session:
+            # Phase 4：有 session 时快照已由 discover(session=) 写到会话目录，
+            # 不再用全局 current() 猜 sid——运行中请求的身份只认冻结 session。
+            snap = topology_flood.session_snapshot_path(session)
+            tail = (f"\n\n（已落盘到 {snap.name}（会话 {session}），"
+                    "下次可用 load_discovered_topology 复用）")
+        else:
+            # 无 session（旧调用 / CLI）：保持全局快照 + current() 副本的双写兼容
+            tail = ("\n\n（已落盘到 data/topology_discovered.json，"
+                    "下次可直接用 load_discovered_topology 复用）")
+            try:
+                from core.session_skills import current, session_dir
 
-            sid = current()
-            if sid:
-                topology_flood.save_snapshot(
-                    topo, path=session_dir(sid) / "topology_discovered.json")
-                tail += f"\n（本会话快照：session/{sid}/topology_discovered.json）"
-        except Exception:  # noqa: BLE001  会话副本失败不影响全局快照与报告
-            pass
+                sid = current()
+                if sid:
+                    topology_flood.save_snapshot(
+                        topo, path=session_dir(sid) / "topology_discovered.json")
+                    tail += f"\n（本会话快照：session/{sid}/topology_discovered.json）"
+            except Exception:  # noqa: BLE001  会话副本失败不影响全局快照与报告
+                pass
     return report + tail

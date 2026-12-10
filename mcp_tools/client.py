@@ -282,8 +282,15 @@ class McpHub:
         call_args = dict(arguments or {})
         schema = next((t["input_schema"] for t in self._tools if t["name"] == name), {})
         if session and "session" in (schema.get("properties") or {}):
+            # 【可信侧强制覆盖】写操作与拓扑读写工具：模型在 args 里伪造的
+            # session 一律丢弃，只用调用方传入的可信 session。否则模型能把
+            # 快照写到别的会话目录 / 读到别的会话拓扑（Phase 4 隔离）。
             if name in {"exec_command", "exec_telnet_command", "create_device_manual",
-                        "update_device_manual_section"}:
+                        "update_device_manual_section",
+                        # 拓扑读写：快照的归属/作用域必须可信
+                        "discover_topology", "capture_topology",
+                        "load_discovered_topology", "topology_summary",
+                        "topology_mermaid", "get_topology_snapshot"}:
                 call_args["session"] = session
             else:
                 call_args.setdefault("session", session)

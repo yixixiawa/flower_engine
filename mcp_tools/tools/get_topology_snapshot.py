@@ -8,15 +8,18 @@ from __future__ import annotations
 from mcp_tools.tools import _bootstrap  # noqa: F401  (sys.path 兜底)
 
 
-def get_topology_snapshot() -> str:
+def get_topology_snapshot(session: str = "") -> str:
     """读取最近一次自动拓扑巡检的结论快照（不重新截图、不推理，瞬时返回）。
 
     什么时候用：回答涉及当前拓扑的问题前，先看这里有没有现成结论；
     结论过期或用户说拓扑变了时改用 capture_topology。
+
+    Args:
+        session: 会话标识（由客户端可信注入），只读本会话的巡检快照
     """
     from core import auto_topology
 
-    snap = auto_topology.load_snapshot()
+    snap = auto_topology.load_snapshot(session=session)
     if not snap or not (snap.get("description") or "").strip():
         return ("（尚无拓扑快照。可调用 capture_topology 实时查看，"
                 "或请用户手动截图后用 analyze_topology_image 识读）")
