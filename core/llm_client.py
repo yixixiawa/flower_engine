@@ -20,6 +20,7 @@ from dataclasses import dataclass, field, replace
 
 import requests
 
+from core.model_router import FailureKind, classify_http
 from core.providers import Provider, fallback_chain, fallback_enabled, get_provider
 
 THINK_TAGS = ("<think>", "</think>")
@@ -41,11 +42,14 @@ class ProviderError(RuntimeError):
     """
 
     def __init__(self, message: str, *, status: int | None = None,
-                 retryable: bool = True, auth: bool = False):
+                 retryable: bool = True, auth: bool = False,
+                 kind: FailureKind = FailureKind.UNKNOWN):
         super().__init__(message)
         self.status = status
         self.retryable = retryable
         self.auth = auth
+        #: Phase 5 / P5-05：失败分类。默认 UNKNOWN 保持旧调用方行为不变。
+        self.kind = kind
 
 
 # 统计钩子：GUI 用它在每次生成结束后拿到 token 统计，而不用解析 stdout
@@ -81,8 +85,15 @@ def _friendly_http_error(provider: Provider, status: int, body: str) -> Provider
         tip = f"服务端错误（HTTP {status}），可稍后重试。"
     else:
         tip = f"请求失败（HTTP {status}）。"
+    kind = classify_http(status, snippet)
+    # 参数类错误（上下文超限、请求本身不合法）换一家也不会变好，别再降级；
+    # 鉴权/限流/超时/5xx 仍按原有策略允许重试（换 Key 或换备用提供方）。
+    retryable = kind not in (FailureKind.CONTEXT_OVERFLOW,
+                             FailureKind.INVALID_REQUEST,
+                             FailureKind.UNSUPPORTED_TOOL)
     return ProviderError(f"{_provider_tag(provider)}：{tip}\n服务端返回：{snippet}",
-                         status=status, auth=status in (401, 403, 402))
+                         status=status, auth=status in (401, 403, 402),
+                         kind=kind, retryable=retryable)
 
 
 class ThinkStreamSplitter:
@@ -256,8 +267,10 @@ def _post_stream(provider: Provider, payload: dict, timeout: int):
                 if provider.kind == "local":
                     hint = ("\n本地 llama-server 未启动？请运行 `python main.py`，"
                             "或先执行 `python -m core.llama_start` 启动服务。")
+                kind = (FailureKind.TIMEOUT if isinstance(e, requests.Timeout)
+                        else FailureKind.UNAVAILABLE)
                 raise ProviderError(f"{_provider_tag(provider)}：连接失败 "
-                                    f"{type(e).__name__}: {e}{hint}") from e
+                                    f"{type(e).__name__}: {e}{hint}", kind=kind) from e
 
             if resp.status_code == 200:
                 _resolved_url[provider.name] = url
@@ -287,32 +300,10 @@ def _post_stream(provider: Provider, payload: dict, timeout: int):
     raise last_error or ProviderError(f"{_provider_tag(provider)}：没有可用的请求地址")
 
 
-def stream_chat(messages: list[dict], tools: list[dict] | None = None,
-                temperature: float | None = 0.1, show_thinking: bool = True,
-                show_answer: bool = True, timeout: int | None = None,
-                provider: str | Provider | None = None,
-                on_think: "Callable[[str], None] | None" = None,
-                on_answer: "Callable[[str], None] | None" = None) -> ChatResult:
-    """流式对话调用（支持本地与云端提供方）。
+# 说明：这里曾有一个只有 docstring 的旧 stream_chat 定义（被下方同名函数覆盖），
+# Phase 5 清理掉，避免维护时改错函数。真正的实现见本文件下方的 stream_chat。
 
-    Args:
-        messages: OpenAI 风格消息列表
-        tools: OpenAI 风格工具定义；提供方不支持工具调用时会被忽略并置 tools_dropped
-        temperature: 采样温度；None 或不支持采样的模型会省略该参数
-        show_thinking: 是否实时打印思考过程（reasoning_content 字段或 <think> 标签）
-        show_answer: 是否实时逐 token 打印回答正文（False 时只收集不打印）
-        timeout: 请求超时秒数；默认取提供方配置
-        provider: 提供方名称或对象；默认用当前激活的提供方
-        on_think: 思考片段的回调（GUI 用）。**给了回调就不再往 stdout 打印**，
-                  由调用方决定怎么呈现（避免同一份内容既上屏又进日志）
-        on_answer: 回答片段的回调（GUI 用），语义同上
 
-    Returns:
-        ChatResult：最终回答文本、模型请求的工具调用、token 统计、提供方与模型名
-
-    Raises:
-        ProviderError: 调用失败（含鉴权、余额、限流、端点、连接等可读原因）
-    """
 def _provider_with_key(prov: Provider, slot: str) -> Provider:
     """把「主/备用」槽位的密钥固化进 Provider 副本。
 

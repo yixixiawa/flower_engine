@@ -29,7 +29,7 @@ from threading import Lock
 #: 目录名固定：%USERPROFILE%\.networkclaw
 DIR_NAME = ".networkclaw"
 FILE_NAME = "networkclaw.json"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _LOCK = Lock()
 _cache: dict | None = None
@@ -59,6 +59,13 @@ def _default() -> dict:
         "version": SCHEMA_VERSION,
         "active_model": "",
         "providers": {},
+        # Phase 5：模型路由策略（LOCAL/API/AUTO + 云端许可）。
+        # 老版本文件没有这一节，_normalize 会保留这里的默认值并平滑升级。
+        "routing": {
+            "mode": "auto",
+            "cloud_allowed": True,
+            "default_provider": "",
+        },
         "updated": "",
     }
 
@@ -95,6 +102,26 @@ def _normalize(data: object) -> dict:
                 entry["api_key_alt_env"] = alt_env.strip()
             if entry:
                 out["providers"][name.strip()] = entry
+    # Phase 5：routing 段。不能 import core.model_policy（那边反过来依赖本模块），
+    # 所以这里只做与 model_policy.policy_from_dict 等价的最小归一化。
+    routing = data.get("routing")
+    if isinstance(routing, dict):
+        mode = str(routing.get("mode") or "").strip().lower()
+        aliases = {"offline": "local", "本地": "local", "cloud": "api",
+                   "online": "api", "云端": "api", "智能": "auto", "自动": "auto"}
+        mode = aliases.get(mode, mode)
+        if mode in ("local", "api", "auto"):
+            out["routing"]["mode"] = mode
+        cloud = routing.get("cloud_allowed")
+        if cloud is not None:
+            truthy = cloud is True or cloud == 1 or (
+                isinstance(cloud, str) and cloud.strip().lower() in ("1", "true", "yes", "on", "是", "开"))
+            falsy = cloud is False or cloud == 0 or (
+                isinstance(cloud, str) and cloud.strip().lower() in ("0", "false", "no", "off", "否", "关"))
+            if truthy or falsy:
+                out["routing"]["cloud_allowed"] = truthy
+        if isinstance(routing.get("default_provider"), str):
+            out["routing"]["default_provider"] = routing["default_provider"].strip()
     if isinstance(data.get("updated"), str):
         out["updated"] = data["updated"]
     return out
@@ -198,6 +225,30 @@ def set_model_override(provider: str, model: str) -> Path:
     else:
         providers.pop(provider, None)
     data["providers"] = providers
+    return save(data)
+
+
+# ---------------------------------------------------------------- 路由策略（Phase 5）
+
+def get_routing() -> dict:
+    """当前持久化的路由策略（已归一化，老文件也有默认值）。"""
+    data = load()
+    routing = data.get("routing")
+    return dict(routing) if isinstance(routing, dict) else _default()["routing"]
+
+
+def set_routing(*, mode: str | None = None, cloud_allowed: bool | None = None,
+                default_provider: str | None = None) -> Path:
+    """更新路由策略；None 表示保留原值（单次请求覆盖不要写这里）。"""
+    data = load()
+    current = get_routing()
+    if mode is not None:
+        current["mode"] = str(mode).strip()
+    if cloud_allowed is not None:
+        current["cloud_allowed"] = bool(cloud_allowed)
+    if default_provider is not None:
+        current["default_provider"] = str(default_provider).strip()
+    data["routing"] = current
     return save(data)
 
 
@@ -327,8 +378,11 @@ def describe() -> str:
     """可读摘要（密钥只报是否设置，绝不回显）"""
     data = load()
     path = config_path()
+    routing = data.get("routing") or {}
     lines = [f"配置文件：{path}（{'存在' if path.is_file() else '尚未创建'}）",
-             f"激活模型：{data.get('active_model') or '（未设置）'}"]
+             f"激活模型：{data.get('active_model') or '（未设置）'}",
+             f"路由策略：{routing.get('mode', 'auto')}｜"
+             f"云端={'允许' if routing.get('cloud_allowed', True) else '禁止'}"]
     providers = data.get("providers") or {}
     if not providers:
         lines.append("提供方密钥：无")

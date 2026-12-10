@@ -22,6 +22,8 @@ import json
 from collections.abc import Awaitable, Callable
 
 from core.llm_client import print_stats, stream_chat
+from core.model_policy import RouteSnapshot, load_policy
+from core.model_router import (TaskRequirements, decide_route, restore_route)
 from core.providers import Provider, get_provider, vision_capable
 from core.request_context import RequestContext
 from core.vision import VISION_BRIDGE_PREFIX, build_user_content, describe_images
@@ -390,7 +392,10 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
                     session: str = "",
                     mode: str = "",
                     on_confirmation: Callable[[dict], Awaitable[str | None]] | None = None,
-                    context: RequestContext | None = None) -> str:
+                    context: RequestContext | None = None,
+                    route_snapshot: RouteSnapshot | None = None,
+                    routing_mode: str = "",
+                    cloud_allowed: bool | None = None) -> str:
     """带工具调用的问答循环，返回最终回答文本。
 
     fixplan1 Phase 3：``context`` 是本轮请求的不可变身份（含 workspace_id /
@@ -420,13 +425,31 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
     sid = context.session_id if context is not None else str(session or "")
     ws_id = context.workspace_id if context is not None else ""
 
-    prov = provider if isinstance(provider, Provider) else get_provider(provider)
+    # 工具清单先算出来：路由需要用「本轮是否要调工具」做能力匹配（P5-03/P5-04）。
     hub_tools = hub.openai_tools() if hub is not None else []
     tools = list(hub_tools)
     hub_names = {t["function"]["name"] for t in hub_tools}
     if "search_knowledge" not in hub_names:
         tools.append(BUILTIN_SEARCH_KNOWLEDGE)  # 默认挂载（内置兜底）
-    if tools and not prov.supports_tools:
+
+    # 【Phase 5 / P5-01】Provider 选择与 fallback 开关统一由 ModelRouter 决定。
+    # 优先级：显式冻结快照 > context.route > 本次策略快照 + 请求覆盖。
+    # 图片不在这里当作硬能力要求：不支持看图时已有视觉桥接流程兜底。
+    frozen = route_snapshot or (context.route if context is not None else None)
+    if frozen is not None:
+        decision = restore_route(frozen)
+    else:
+        # 先把名字解析成 Provider 对象：显式对象在 Router 里是「用户确定选择」，
+        # 能力不足时只降级为纯对话，不会被 AUTO 偷偷换成另一家（兼容旧行为）。
+        requested = provider if isinstance(provider, Provider) else get_provider(provider)
+        decision = decide_route(
+            requested, policy=load_policy(),
+            task=TaskRequirements(needs_tools=bool(tools)),
+            mode_override=routing_mode, cloud_allowed=cloud_allowed,
+        )
+    prov = decision.provider
+    print(f"[路由] {decision.describe()}")
+    if tools and not getattr(prov, "supports_tools", False):
         print(f"[提示] {prov.name} 不支持工具调用，本轮工具不可用（知识检索退化为模型自身知识）")
         tools = []
 

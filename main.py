@@ -93,6 +93,10 @@ def parse_args():
                              "；plan 为拓扑规划模式（只读探测 + 手册沉淀）")
     parser.add_argument("--provider", default=None, metavar="名称",
                         help="模型提供方：local / deepseek-flash / deepseek-pro，默认用配置里的激活项")
+    parser.add_argument("--route-mode", choices=["local", "api", "auto"], default=None,
+                        help="本次运行的模型路由模式（local/api/auto，不写回配置）")
+    parser.add_argument("--no-cloud", action="store_true",
+                        help="本次运行禁止云端处理（AUTO 也只走本地）")
     parser.add_argument("--deepseek-key", default=None, metavar="sk-xxx",
                         help="临时指定 DeepSeek API Key（未设置 DEEPSEEK_API_KEY 时用）")
     parser.add_argument("--deepseek-model", default=None, metavar="模型名",
@@ -156,7 +160,9 @@ async def chat_loop(hub: McpHub, mode: str, show_thinking: bool, stream: bool,
                     max_rounds: int, local: LocalService,
                     provider_name: str, parallel: bool = False,
                     parallel_providers: list[str] | None = None,
-                    images: list[str] | None = None) -> list[tuple[str, str, str]]:
+                    images: list[str] | None = None,
+                    routing_mode: str = "", cloud_allowed: bool | None = None,
+                    ) -> list[tuple[str, str, str]]:
     """交互式对话循环，返回本次会话记录"""
     records: list[tuple[str, str, str]] = []   # [(mode, question, answer)]
     history: list[dict] = []                   # agent 模式的多轮上下文
@@ -417,6 +423,7 @@ async def chat_loop(hub: McpHub, mode: str, show_thinking: bool, stream: bool,
                 max_rounds=max_rounds, show_thinking=show_thinking,
                 parallel=parallel, stream=stream, on_log=print,
                 on_confirmation=request_confirmation,
+                routing_mode=routing_mode, cloud_allowed=cloud_allowed,
             )
             answer = result.answer
             if result.meta.get("kind") in ("agent", "plan"):
@@ -559,6 +566,8 @@ async def main():
                 stream=True, max_rounds=args.max_rounds, local=local,
                 provider_name=active.name, parallel=args.parallel,
                 parallel_providers=parallel_providers, images=images,
+                routing_mode=args.route_mode or "",
+                cloud_allowed=False if args.no_cloud else None,
             )
             if records:
                 print(f"\n会话已自动保存：{save_session(records)}")

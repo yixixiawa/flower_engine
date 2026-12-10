@@ -1412,6 +1412,8 @@ class MainWindow(QMainWindow):
             images=images,
             show_thinking=bool(self.settings.get("show_thinking", True)),
             max_rounds=int(self.settings.get("max_rounds", 4)),
+            routing_mode=self.settings.get("routing_mode", "auto"),
+            cloud_allowed=bool(self.settings.get("cloud_allowed", True)),
         )
         self.tabs.setCurrentIndex(0)
 
@@ -1974,6 +1976,10 @@ class MainWindow(QMainWindow):
 
             if new.get("provider"):
                 user_config.set_active_model(new["provider"])
+            user_config.set_routing(
+                mode=new.get("routing_mode") or "auto",
+                cloud_allowed=bool(new.get("cloud_allowed", True)),
+            )
             # 主 Key / 备用 Key 都存到**所选提供方**名下（智谱、Kimi 各一套，互不覆盖）；
             # 这也让「换个提供方再填 Key」不会把原来那家的密钥冲掉。
             if new.get("api_key") or new.get("api_key_alt"):

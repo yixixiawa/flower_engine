@@ -103,6 +103,9 @@ hiddenimports = [
     "core.workspace_store",       # 工作区分组：刷新侧边栏时函数内导入，静态分析不可见
     "core.request_context",       # Phase 3 请求级冻结身份（取消 registry 惰性导入）
     "core.topology_repository",   # Phase 4 拓扑统一入口（多处函数内 import，静态分析不可见）
+    "core.model_policy",          # Phase 5 路由策略：请求启动时函数内读取
+    "core.model_capability",      # Phase 5 能力画像：Router 动态构造
+    "core.model_router",          # Phase 5 统一路由入口（GUI/Agent 多处函数内 import）
     # knowledge 包在 device_manual.skeleton() 里是函数内 try/except 导入，
     # 静态分析看不到；同时 knowledge/ 整体已作为 datas 打进包。
     "knowledge.device_profiles",

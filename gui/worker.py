@@ -40,6 +40,8 @@ from core.agent import RequestCancelled, SessionDrifted, run_agent
 from core.conversation_service import ConversationService
 from core.llama_start import find_mmproj, is_server_running, mmproj_hint
 from core.llm_client import ChatResult, ProviderError, set_stats_hook
+from core.model_policy import load_policy
+from core.model_router import RouteError, decide_route
 from core.local_service import LocalService
 from core.ollama_interface import check_embedder
 from core.parallel import run_multimodal_parallel
@@ -424,11 +426,11 @@ class AgentWorker(QThread):
         mode = ctx["mode"]
         pname = ctx["provider"]
         show_thinking = ctx["show_thinking"]
-        # 【RequestContext】Phase 3：本轮请求的不可变身份。GUI 侧 sid/mode/provider
-        # 变了也改不到它；后续 Skill / 手册 / MCP 工具 / 取消检查全以它为准。
-        # workspace_id 优先用提交任务时 GUI 显式带入的值，缺省由 session 反查。
-        request_ctx = RequestContext.create(
-            session=sid, workspace_id=str(p.get("workspace_id") or "") or None)
+        # 【Phase 5 / P5-02】策略快照在请求启动时读一次并冻结：
+        # 运行期间 GUI 改路由模式/云端许可，只影响下一轮，不影响本轮。
+        policy_snapshot = load_policy()
+        request_ctx: RequestContext | None = None
+        route_snapshot = None
         self.sig_output_begin.emit(sid, "answer")
         # 【单一 try/finally 收口】从 get_provider 到视觉桥接到模型调用全部纳入保护。
         # 旧代码里 get_provider / 视觉桥接在 try 之外：一旦它们抛异常（提供方被删、
@@ -440,6 +442,24 @@ class AgentWorker(QThread):
             except KeyError as e:
                 self.sig_error.emit(str(e.args[0] if e.args else e))
                 return
+
+            # 冻结路由决策：此时用户切模式/换模型已经影响不到本轮。
+            # 用已解析的 Provider 对象喂给 Router，兼容测试替身与自定义提供方。
+            try:
+                decision = decide_route(
+                    prov, policy=policy_snapshot,
+                    mode_override=p.get("routing_mode") or "",
+                    cloud_allowed=p.get("cloud_allowed"),
+                )
+            except RouteError as e:
+                self.sig_error.emit(str(e))
+                return
+            route_snapshot = decision.snapshot()
+            request_ctx = RequestContext.create(
+                session=sid,
+                workspace_id=str(p.get("workspace_id") or "") or None,
+                route=route_snapshot,
+            )
 
             # 不看图的提供方 + 有图片 → 先本地识图，把结论以文字形式注入（多模态桥接）
             if images and not prov.supports_vision:
@@ -460,7 +480,8 @@ class AgentWorker(QThread):
             else:
                 answer, meta = await self._run_single(
                     sid, text, images, p, mode, pname, show_thinking,
-                    max_rounds=ctx["max_rounds"], context=request_ctx)
+                    max_rounds=ctx["max_rounds"], context=request_ctx,
+                    route_snapshot=route_snapshot)
         except RequestCancelled as e:
             # 显式取消：与「会话切换」分开记录，仍不写 history / 不发 answer_done。
             self.sig_log.emit(f"[取消] {e}")
@@ -485,13 +506,15 @@ class AgentWorker(QThread):
             self._stream.flush(sid)
             self.sig_busy.emit(False)
             self.sig_state.emit("就绪")
-            request_ctx.release()
+            if request_ctx is not None:
+                request_ctx.release()
 
         meta = {**meta, "elapsed": round(time.time() - started, 1),
             "mode": mode, "sid": sid, "question": text,
             "request_id": request_ctx.request_id,
             "context_version": request_ctx.context_version,
-            "workspace_id": request_ctx.workspace_id}
+            "workspace_id": request_ctx.workspace_id,
+            "route": route_snapshot.as_dict() if route_snapshot is not None else None}
         self._last_answer = answer
         self.sig_answer_done.emit(answer, meta)
         self.submit("services") if False else None
@@ -499,12 +522,14 @@ class AgentWorker(QThread):
     async def _run_single(self, sid: str, text: str, images: list[str], p: dict, mode: str,
                           pname: str, show_thinking: bool,
                           max_rounds: int = 4,
-                          context: RequestContext | None = None) -> tuple[str, dict]:
+                          context: RequestContext | None = None,
+                          route_snapshot=None) -> tuple[str, dict]:
         service = ConversationService(self._hub)
         result = await service.run(
             text, mode=mode, provider=pname, history=self._history,
             images=images, max_rounds=max_rounds,
             show_thinking=show_thinking, session=sid, context=context,
+            route_snapshot=route_snapshot,
             on_think=lambda piece: self._on_think(sid, piece),
             on_answer=lambda piece: self._on_answer(sid, piece),
             on_log=self.sig_log.emit, on_confirmation=self._request_confirmation)

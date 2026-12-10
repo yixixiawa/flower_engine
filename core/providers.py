@@ -176,6 +176,9 @@ class Provider:
     extra_headers: dict[str, str] = field(default_factory=dict)
     extra_body: dict = field(default_factory=dict)
     note: str = ""
+    # Phase 5 能力画像：只认配置/已核实信息，0 = 未知（不参与长上下文任务匹配）
+    max_context: int = 0
+    supports_json_mode: bool = False
 
     # ------------------------------------------------ 密钥
     @property
@@ -286,11 +289,12 @@ class Provider:
         """用配置字典覆盖字段（只认已知字段，未知字段忽略，避免配置写错就崩）"""
         known = {f for f in self.__dataclass_fields__ if f != "name"}
         patch = {k: v for k, v in (data or {}).items() if k in known and v is not None}
-        if "timeout" in patch:
-            try:
-                patch["timeout"] = int(patch["timeout"])
-            except (TypeError, ValueError):
-                patch.pop("timeout")
+        for int_field in ("timeout", "max_context"):
+            if int_field in patch:
+                try:
+                    patch[int_field] = int(patch[int_field])
+                except (TypeError, ValueError):
+                    patch.pop(int_field)
         for key in ("extra_headers", "extra_body"):
             if key in patch and not isinstance(patch[key], dict):
                 patch.pop(key)
@@ -348,6 +352,7 @@ def _builtin() -> dict[str, Provider]:
         supports_sampling=True,
         fallback=("glm-4.6", "kimi-k2.5"),
         note="看图/拓扑识读可直接交给它；高并发（2500）、长上下文 1M/输出 384K",
+        max_context=1_000_000,   # 官方已核实：V4.1-Flash 1M 上下文
     )
     deepseek_pro = Provider(
         name="deepseek-pro",
@@ -579,6 +584,8 @@ def load_providers(refresh: bool = False) -> dict[str, Provider]:
                         extra_headers=conf.get("extra_headers") or {},
                         extra_body=conf.get("extra_body") or {},
                         note=conf.get("note", ""),
+                        max_context=int(conf.get("max_context", 0) or 0),
+                        supports_json_mode=bool(conf.get("supports_json_mode", False)),
                     )
                 else:
                     print(f"[提供方配置] 忽略不完整的提供方「{name}」：需要 base_url 与 model")

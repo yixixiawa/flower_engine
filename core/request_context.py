@@ -29,6 +29,10 @@ import itertools
 import threading
 import uuid
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from core.model_policy import RouteSnapshot
 
 #: 进程内单调递增的上下文版本号。next() 在 CPython 下由 GIL 保证原子；
 #: 即便未来换解释器，版本号只用于「判断是否同一请求」的比较，偶发重复无副作用。
@@ -74,10 +78,14 @@ class RequestContext:
     request_id: str
     context_version: int
     device_id: str = ""
+    #: Phase 5：请求启动时冻结的模型路由结论。None 表示调用方未冻结，
+    #: 由 Agent 在进入模型调用前按当时的策略快照决定（兼容 CLI/旧调用方）。
+    route: "RouteSnapshot | None" = None
 
     @classmethod
     def create(cls, session: str = "", workspace_id: str | None = None,
-               device_id: str = "", request_id: str = "") -> "RequestContext":
+               device_id: str = "", request_id: str = "",
+               route: "RouteSnapshot | None" = None) -> "RequestContext":
         """创建一份新上下文（唯一入口）。
 
         workspace_id 未显式给出时，由 session 反查；查不到落到 default，
@@ -98,6 +106,7 @@ class RequestContext:
             request_id=str(request_id).strip() or uuid.uuid4().hex,
             context_version=next(_VERSION),
             device_id=str(device_id or "").strip(),
+            route=route,
         )
 
     @property
@@ -124,4 +133,5 @@ class RequestContext:
             "request_id": self.request_id,
             "context_version": self.context_version,
             "device_id": self.device_id,
+            "route": self.route.as_dict() if self.route is not None else None,
         }

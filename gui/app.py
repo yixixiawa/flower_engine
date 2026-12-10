@@ -30,6 +30,8 @@ from gui.theme import build_qss, get_palette
 SETTINGS_DEFAULTS: dict = {
     "provider": None,
     "mode": "agent",
+    "routing_mode": "auto",   # Phase 5：local / api / auto（模型来源，不是对话方式）
+    "cloud_allowed": True,
     "parallel_providers": "",
     "mmproj": None,
     "with_search": False,
@@ -47,6 +49,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                                      description="NetworkClaw 桌面端")
     parser.add_argument("--provider", default=None)
     parser.add_argument("--mode", choices=["agent", "plan", "parallel"], default=None)
+    parser.add_argument("--route-mode", choices=["local", "api", "auto"], default=None,
+                        help="本次运行的模型路由模式：local/api/auto")
+    parser.add_argument("--no-cloud", action="store_true",
+                        help="本次运行禁止云端处理（AUTO 也只走本地）")
     parser.add_argument("--parallel-providers", default=None)
     parser.add_argument("--mmproj", nargs="?", const="auto", default=None)
     parser.add_argument("--image", action="append", default=[])
@@ -149,11 +155,23 @@ def run(argv: list[str] | None = None) -> int:
             saved_model = ""
         if saved_model:
             settings["provider"] = saved_model
+        try:
+            from core.model_policy import load_policy
+
+            policy = load_policy()
+            settings["routing_mode"] = policy.mode.value
+            settings["cloud_allowed"] = bool(policy.cloud_allowed)
+        except Exception:  # noqa: BLE001  策略读不出就按默认走
+            pass
     # 命令行参数只影响「本次运行」，不写回设置
     if args.provider:
         settings["provider"] = args.provider
     if args.mode:
         settings["mode"] = args.mode
+    if args.route_mode:
+        settings["routing_mode"] = args.route_mode
+    if args.no_cloud:
+        settings["cloud_allowed"] = False
     if args.parallel_providers:
         settings["parallel_providers"] = args.parallel_providers
         settings["mode"] = "parallel"

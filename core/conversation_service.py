@@ -15,7 +15,9 @@ from dataclasses import dataclass, field
 
 from core.agent import PLAN_SYSTEM_PROMPT, run_agent
 from core.parallel import run_multimodal_parallel
-from core.providers import get_provider
+from core.model_policy import ModelMode, load_policy
+from core.model_router import FailureKind, RouteError, kind_of
+from core.providers import get_provider, list_providers
 from core.request_context import RequestContext
 
 
@@ -68,7 +70,9 @@ class ConversationService:
                   on_log: Callable[[str], None] | None = None,
                   on_confirmation: Callable[[dict], Awaitable[str | None]] | None = None,
                   parallel: bool = False, stream: bool = True,
-                  context: RequestContext | None = None) -> ConversationResult:
+                  context: RequestContext | None = None,
+                  route_snapshot=None, routing_mode: str = "",
+                  cloud_allowed: bool | None = None) -> ConversationResult:
         """Run one turn.
 
         Modes:
@@ -88,6 +92,25 @@ class ConversationService:
         image_list = [str(item) for item in (images or []) if item]
 
         if selected_mode == "parallel":
+            # P5：并行模式也必须遵守 LOCAL / 禁云策略，不能绕过路由偷偷发云端。
+            policy = load_policy().with_overrides(
+                mode=routing_mode, cloud_allowed=cloud_allowed)
+            if policy.mode is ModelMode.LOCAL or not policy.cloud_allowed:
+                candidates = list(parallel_providers or []) or [
+                    p.name for p in list_providers()]
+                local_only: list[str] = []
+                for name in candidates:
+                    try:
+                        cand = get_provider(name)
+                    except KeyError:
+                        continue
+                    if kind_of(cand) == "local":
+                        local_only.append(str(name))
+                if not local_only:
+                    raise RouteError(
+                        "LOCAL / 禁云策略下没有可用的本地并行提供方",
+                        kind=FailureKind.USER_DENIED)
+                parallel_providers = local_only
             report = await asyncio.to_thread(
                 run_multimodal_parallel,
                 text,
@@ -138,6 +161,9 @@ class ConversationService:
             system_prompt=system_prompt,
             mode=selected_mode,
             context=context,
+            route_snapshot=route_snapshot,
+            routing_mode=routing_mode,
+            cloud_allowed=cloud_allowed,
         )
         meta = {
             "provider": pname,

@@ -10,9 +10,16 @@
     "备用提供方（智谱 GLM / Kimi）：默认排在 DeepSeek 之后自动接手，不配 Key 就不会被启用。",
     "备用密钥：api_key_alt / api_key_alt_env（如 ZHIPU_API_KEY_BACKUP），主 Key 被拒或额度用尽时自动切换。",
     "fallback：主提供方失败后依次尝试的提供方名数组；写 [] 表示这家不做中转，只在自己内部换 Key。",
-    "想彻底关掉自动降级（只看主提供方原始报错）：设环境变量 NETWORKCLAW_NO_FALLBACK=1。"
+    "想彻底关掉自动降级（只看主提供方原始报错）：设环境变量 NETWORKCLAW_NO_FALLBACK=1。",
+    "Phase 5 路由模式在用户配置 routing 段或 GUI 设置里选：local=绝不用云端，api=只用云端，auto=按任务/能力选择。",
+    "routing.cloud_allowed=false 时，AUTO 也只会走本地；max_context=0 表示未知，不参与长上下文任务匹配。"
   ],
   "default": "local",
+  "routing": {
+    "mode": "auto",
+    "cloud_allowed": true,
+    "default_provider": ""
+  },
   "providers": {
     "deepseek-flash": {
       "label": "DeepSeek V4.1 Flash（多模态）",
@@ -27,6 +34,7 @@
       "supports_vision": true,
       "supports_tools": true,
       "supports_thinking": true,
+      "max_context": 1000000,
       "fallback": ["glm-4.6", "kimi-k2.5"],
       "note": "原生多模态：拓扑图可直接发给它识读；1M 上下文 / 384K 输出"
     },

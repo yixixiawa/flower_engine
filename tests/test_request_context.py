@@ -258,3 +258,18 @@ async def test_concurrent_requests_one_cancelled_other_completes(monkeypatch):
     assert result_b == "完成", f"B 不应受 A 取消影响，实际 {result_b!r}"
     ctx_a.release()
     ctx_b.release()
+
+
+def test_route_snapshot_is_frozen_inside_request_context():
+    """Phase 5：路由快照与 sid/ws 一样，创建后不可改，并可序列化进 meta。"""
+    from core.model_policy import RouteSnapshot
+
+    snap = RouteSnapshot(provider="local", mode="local", allow_fallback=False,
+                         reason="测试冻结", cloud_allowed=False)
+    ctx = RequestContext.create(session="s1", route=snap)
+
+    assert ctx.route is snap
+    assert ctx.as_dict()["route"]["provider"] == "local"
+    assert ctx.as_dict()["route"]["cloud_allowed"] is False
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        ctx.route = None  # type: ignore[misc]

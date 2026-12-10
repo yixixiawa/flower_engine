@@ -121,6 +121,26 @@ class SettingsDialog(QDialog):
             self.provider_box.setCurrentIndex(idx)
         form.addRow("默认提供方", self.provider_box)
 
+        # Phase 5：模型路由模式（与下面的“默认模式=对话方式”不是一回事）
+        from core.model_policy import load_policy
+
+        saved_policy = load_policy()
+        self.routing_box = QComboBox()
+        for label, value in (("AUTO（按任务/能力/许可自动选择）", "auto"),
+                             ("LOCAL（只用本地，绝不外传）", "local"),
+                             ("API（只用云端，不回退本地）", "api")):
+            self.routing_box.addItem(label, value)
+        routing_value = str(self.settings.get("routing_mode") or saved_policy.mode.value)
+        ri = self.routing_box.findData(routing_value)
+        if ri >= 0:
+            self.routing_box.setCurrentIndex(ri)
+        form.addRow("模型路由模式", self.routing_box)
+
+        self.cloud_check = QCheckBox("允许 AUTO 在需要时调用云端模型（关闭则强制本地）")
+        self.cloud_check.setChecked(bool(self.settings.get(
+            "cloud_allowed", saved_policy.cloud_allowed)))
+        form.addRow("", self.cloud_check)
+
         # 主 Key / 备用 Key：键名与提示随所选提供方变化（DeepSeek / 智谱 / Kimi 各一套）
         self.key_label = QLabel("主 API Key")
         self.key_edit = QLineEdit()
@@ -318,6 +338,8 @@ class SettingsDialog(QDialog):
         """读取界面上的配置（不含密钥落盘逻辑，由调用方决定）"""
         return {
             "provider": self.provider_box.currentData(),
+            "routing_mode": self.routing_box.currentData(),
+            "cloud_allowed": self.cloud_check.isChecked(),
             "api_key": self.key_edit.text().strip(),
             "api_key_alt": self.alt_key_edit.text().strip(),
             "save_key": self.save_key_check.isChecked(),
