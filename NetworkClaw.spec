@@ -108,6 +108,11 @@ hiddenimports = [
     "core.model_router",          # Phase 5 统一路由入口（GUI/Agent 多处函数内 import）
     "core.event_identity",        # Phase 6 事件身份/状态机（Worker 与 GUI 共同依赖）
     "core.workspace_admin",       # Phase 7 工作区编排（GUI 函数内 import）
+    "core.config_text",           # Phase 8 配置标准化/脱敏
+    "core.config_snapshot",       # Phase 8 配置快照仓库（GUI/Worker 函数内 import）
+    "core.config_collect",        # Phase 8 配置采集
+    "core.config_diff",           # Phase 8 Diff 引擎
+    "core.config_audit",          # Phase 8 配置安全审计
     "gui.workspace_dialog",       # Phase 7 工作区管理对话框（主窗口顶层 import，显式列出防漏）
     # knowledge 包在 device_manual.skeleton() 里是函数内 try/except 导入，
     # 静态分析看不到；同时 knowledge/ 整体已作为 datas 打进包。

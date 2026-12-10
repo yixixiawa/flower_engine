@@ -41,6 +41,9 @@ data/topology_snapshot.json
 data/topology_snapshot.md
 # 拓扑泛洪发现结果（由 core/topology_flood.py 运行时生成，重新探测即可复现）
 data/topology_discovered.json
+# 网络设备配置快照（Phase 8）：含设备真实配置与口令密文，属于运行期审计数据，
+# 只留在本机，绝不入库（重新采集即可重建）
+data/config_snapshots/
 # 剪贴板粘贴的图片（输入框粘贴截图时由 core/paste_store.py 落盘，运行时产物）
 data/pasted_images/
 # tools 下的临时诊断脚本（与根目录 /_*.py 同性质）

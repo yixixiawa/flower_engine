@@ -62,6 +62,7 @@ class EventType:
     TOPOLOGY = "topology"
     TOPOLOGY_MODEL = "topology_model"
     COMPLIANCE = "compliance"
+    CONFIG_SNAPSHOT = "config_snapshot"
 
 
 #: 会改变请求状态的事件（用于审计「所有事件都能追溯到 request_id」）

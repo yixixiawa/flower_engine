@@ -43,6 +43,7 @@ from PyQt6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QListWidget,
     QListWidgetItem,
     QMainWindow,
     QMessageBox,
@@ -488,6 +489,7 @@ class MainWindow(QMainWindow):
         self._last_probe_devices = [] # 最近一次探测结果（安全检查据此选在线设备）
         self._last_compliance = None  # 最近一次等保报告（详情面板数据源）
         self._compliance_busy = False
+        self._config_busy = False     # 配置采集中：防重复提交（Phase 8）
         self._device_timer = QTimer(self)
         self._device_timer.setInterval(30000)
         self._device_timer.timeout.connect(self._refresh_devices)
@@ -614,6 +616,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._build_chat_tab(), "对话")
         self.tabs.addTab(self._build_device_tab(), "设备")
         self.tabs.addTab(self._build_topology_tab(), "拓扑")
+        self.tabs.addTab(self._build_config_tab(), "配置")
         self.tabs.addTab(self._build_log_tab(), "运行日志")
         self.tabs.addTab(self._build_command_tab(), "命令")
         self.tabs.currentChanged.connect(self._on_tab_changed)
@@ -908,6 +911,9 @@ class MainWindow(QMainWindow):
         elif text == "拓扑" and not self._topo_loaded:
             self._topo_loaded = True
             self._refresh_topology()
+        elif text == "配置":
+            # 每次进入都重建：设备清单可能因为探测/注册而变化（成本只是读一个 JSON）
+            self._refresh_config_devices()
 
     def _on_devices(self, event: GuiEvent):
         """设备探测结果（会话级事件）：只接受「本会话 + 最新一代」的结果。"""
@@ -1051,6 +1057,249 @@ class MainWindow(QMainWindow):
         right.addWidget(tip)
         layout.addLayout(right)
         return page
+
+    # ============================================================ 配置快照
+    def _build_config_tab(self) -> QWidget:
+        """配置页签：采集 → 版本列表 → 与上一版的 Diff + 风险分类（P8-04/P8-05）。"""
+        page = QWidget()
+        layout = QHBoxLayout(page)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(10)
+
+        left = QVBoxLayout()
+        row = QHBoxLayout()
+        row.addWidget(QLabel("设备"))
+        self.cfg_device = QComboBox()
+        self.cfg_device.setMinimumWidth(250)
+        self.cfg_device.currentIndexChanged.connect(
+            lambda _i: self._refresh_config_versions())
+        row.addWidget(self.cfg_device)
+        self.cfg_refresh_btn = QPushButton("刷新设备")
+        self.cfg_refresh_btn.setObjectName("Ghost")
+        self.cfg_refresh_btn.setToolTip("从当前工作区的设备清单重新加载（不发探测包）")
+        self.cfg_refresh_btn.clicked.connect(self._refresh_config_devices)
+        row.addWidget(self.cfg_refresh_btn)
+        left.addLayout(row)
+
+        row2 = QHBoxLayout()
+        self.cfg_run_btn = QPushButton("采集运行配置")
+        self.cfg_run_btn.setObjectName("Primary")
+        self.cfg_run_btn.setToolTip(
+            "只读登录设备执行 display current-configuration，保存为该设备的一个配置版本")
+        self.cfg_run_btn.clicked.connect(lambda: self._collect_config("running"))
+        row2.addWidget(self.cfg_run_btn)
+        self.cfg_start_btn = QPushButton("采集启动配置")
+        self.cfg_start_btn.setObjectName("Ghost")
+        self.cfg_start_btn.setToolTip("display saved-configuration（只读），用于对比运行/启动是否一致")
+        self.cfg_start_btn.clicked.connect(lambda: self._collect_config("startup"))
+        row2.addWidget(self.cfg_start_btn)
+        self.cfg_prune_btn = QPushButton("清理旧版本")
+        self.cfg_prune_btn.setObjectName("Ghost")
+        self.cfg_prune_btn.setToolTip("每个类型只保留最近 10 个版本；最新一份永不删除")
+        self.cfg_prune_btn.clicked.connect(self._prune_config_versions)
+        row2.addWidget(self.cfg_prune_btn)
+        row2.addStretch(1)
+        left.addLayout(row2)
+
+        self.cfg_versions_list = QListWidget()
+        self.cfg_versions_list.setMinimumWidth(320)
+        self.cfg_versions_list.setToolTip("按采集时间倒序；选中即可与上一版比较（敏感值已脱敏）")
+        self.cfg_versions_list.currentItemChanged.connect(
+            self._on_config_version_selected)
+        left.addWidget(self.cfg_versions_list, 1)
+
+        self.cfg_status = QLabel("选择设备后点「采集运行配置」；选中版本查看与上一版的差异")
+        self.cfg_status.setObjectName("Hint")
+        self.cfg_status.setWordWrap(True)
+        left.addWidget(self.cfg_status)
+
+        right = QVBoxLayout()
+        title = QLabel("版本对比与风险审计（口令/密钥已脱敏）")
+        title.setObjectName("SidebarTitle")
+        right.addWidget(title)
+        self.cfg_view = QPlainTextEdit()
+        self.cfg_view.setReadOnly(True)
+        self.cfg_view.setPlaceholderText(
+            "选中左侧某个版本：这里显示它与上一版的配置差异、\n"
+            "变更分类（ACL / VLAN / 路由 / 管理访问）以及风险项。")
+        right.addWidget(self.cfg_view, 1)
+
+        layout.addLayout(left, 1)
+        layout.addLayout(right, 2)
+        return page
+
+    def _config_workspace(self) -> str:
+        return str(self._active_workspace or DEFAULT_ID)
+
+    def _set_config_buttons(self, enabled: bool) -> None:
+        for btn in (self.cfg_run_btn, self.cfg_start_btn, self.cfg_prune_btn,
+                    self.cfg_refresh_btn):
+            btn.setEnabled(enabled)
+
+    def _refresh_config_devices(self) -> None:
+        """按当前工作区填设备下拉（配置是工作区级数据，不随会话切换清空）。"""
+        from core import device_registry
+
+        try:
+            devices = device_registry.list_devices(self._config_workspace())
+        except Exception as e:  # noqa: BLE001  台账坏了不该让页签崩掉
+            self._append_log(f"[配置] 设备清单读取失败：{type(e).__name__}: {e}\n")
+            return
+        keep = [d for d in devices if d.get("host") or d.get("serial_port")]
+        current = self.cfg_device.currentData()
+        self.cfg_device.blockSignals(True)
+        self.cfg_device.clear()
+        for d in keep:
+            addr = (f"{d.get('host')}:{d.get('port')}" if d.get("host")
+                    else str(d.get("serial_port") or ""))
+            self.cfg_device.addItem(f"{d.get('name') or addr}（{addr}）", d.get("key"))
+        self.cfg_device.blockSignals(False)
+        if current:
+            idx = self.cfg_device.findData(current)
+            if idx >= 0:
+                self.cfg_device.setCurrentIndex(idx)
+        self._refresh_config_versions()
+
+    def _refresh_config_versions(self) -> None:
+        from core import config_snapshot
+
+        device_key = str(self.cfg_device.currentData() or "")
+        self.cfg_versions_list.clear()
+        self.cfg_view.clear()
+        if not device_key:
+            self.cfg_status.setText("当前工作区没有可采集的设备（先到「设备」页签刷新状态）")
+            return
+        issues: list[str] = []
+        try:
+            rows = config_snapshot.ConfigRepository().list_versions(
+                device_key, workspace_id=self._config_workspace(), issues=issues)
+        except Exception as e:  # noqa: BLE001
+            self.cfg_status.setText(f"版本列表读取失败：{type(e).__name__}: {e}")
+            return
+        for row in rows:
+            item = QListWidgetItem(
+                f"{row.get('collected_at', '')} · {row.get('kind', '')}"
+                f" · {row.get('line_count', 0)} 行"
+                f" · #{str(row.get('config_hash', ''))[:8]}")
+            item.setData(Qt.ItemDataRole.UserRole, row)
+            self.cfg_versions_list.addItem(item)
+        for msg in issues:
+            self._append_log(f"[配置] 跳过损坏快照：{msg}\n")
+        text = f"共 {len(rows)} 个版本"
+        if issues:
+            text += f"（{len(issues)} 个文件损坏已跳过，未删除）"
+        self.cfg_status.setText(text)
+
+    def _collect_config(self, kind: str) -> None:
+        if self._config_busy:
+            return
+        device_key = str(self.cfg_device.currentData() or "")
+        if not device_key:
+            self.cfg_status.setText("先选择一台设备")
+            return
+        self._config_busy = True
+        self._set_config_buttons(False)
+        self.cfg_status.setText(f"采集中…（{kind}，只读命令）")
+        # 注意：不能把载荷键叫 kind——submit(kind, **payload) 会与位置参数撞名
+        self.worker.submit("config_collect", device=device_key, config_kind=kind,
+                           session=self._current_sid() or "", trigger="gui")
+
+    def _on_config_snapshot(self, event: GuiEvent) -> None:
+        # 只有「当前确实打开了另一个会话」时才丢弃：配置采集是工作区级操作，
+        # 欢迎页（没有会话）也能发起，不能因为 sid 为空就把自己的结果丢掉。
+        if (event.scope.session_id and self.current_session is not None
+                and not self._session_visible(event.scope)):
+            self._config_busy = False
+            self._set_config_buttons(True)
+            self._append_log("[配置] 该快照属于其它会话，已跳过\n")
+            return
+        self._config_busy = False
+        self._set_config_buttons(True)
+        payload = dict(event.payload or {})
+        if not payload.get("ok"):
+            err = str(payload.get("error") or "未知错误")
+            self.cfg_status.setText(f"采集失败：{err}")
+            self._append_log(f"[配置] 采集失败：{err}\n")
+            return
+        snap = dict(payload.get("snapshot") or {})
+        self._refresh_config_versions()
+        if self.cfg_versions_list.count():
+            self.cfg_versions_list.setCurrentRow(0)
+        # 状态文字最后写：_refresh_config_versions 会把状态改成「共 N 个版本」，
+        # 先写会被覆盖掉，用户看不到「刚刚保存成功」这个关键反馈。
+        self.cfg_status.setText(
+            f"已保存：{snap.get('collected_at', '')}（{snap.get('kind', '')}，"
+            f"{snap.get('line_count', 0)} 行）")
+
+    def _on_config_version_selected(self, item, previous=None) -> None:
+        if item is None:
+            return
+        meta = item.data(Qt.ItemDataRole.UserRole) or {}
+        self._render_config_version(dict(meta))
+
+    def _render_config_version(self, meta: dict) -> None:
+        """渲染一个版本：元信息 + 与上一版的 Diff + 风险分类（全部脱敏）。"""
+        from core import config_audit, config_diff, config_snapshot
+
+        ws = self._config_workspace()
+        device_key = str(meta.get("device_id") or "")
+        repo = config_snapshot.ConfigRepository()
+        try:
+            new = repo.get(str(meta.get("snapshot_id")), workspace_id=ws,
+                           device_id=device_key)
+            old = repo.previous(device_key, workspace_id=ws,
+                                before=str(meta.get("snapshot_id")))
+        except Exception as e:  # noqa: BLE001  损坏/越权都在这里显式告知
+            self.cfg_view.setPlainText(f"读取快照失败：{type(e).__name__}: {e}")
+            return
+
+        head = [
+            f"快照 {str(new.get('snapshot_id', ''))[:8]}｜{new.get('collected_at', '')}"
+            f"｜{new.get('kind', '')}",
+            f"设备 {new.get('device_name')}（{new.get('device_id')}）"
+            f"｜{new.get('vendor') or '未知厂商'} {new.get('platform') or ''}",
+            f"来源 {new.get('source') or '-'}｜触发 {new.get('trigger') or '-'}"
+            f"｜会话 {new.get('session_id') or '-'}"
+            f"｜操作者 {new.get('operator') or '-'}",
+            f"哈希 {str(new.get('config_hash', ''))[:16]}…｜{new.get('line_count', 0)} 行"
+            f"｜{new.get('raw_bytes', 0)} 字节",
+        ]
+        if old is None:
+            summary = config_diff.summarize_config(new)
+            head += ["", "这是该设备的第一个版本，没有基线可比。", "配置规模：" +
+                     "，".join(f"{k}={v}" for k, v in summary.items())]
+        else:
+            diff = config_diff.diff_snapshots(old, new)
+            audit = config_audit.audit_diff(diff, new_content=new.get("content", ""),
+                                            vendor=new.get("vendor", ""))
+            head.append(f"对比基线 {str(old.get('snapshot_id', ''))[:8]}"
+                        f"（{old.get('collected_at', '')}）")
+            head += ["", "—— 配置差异 ——", config_diff.render_text(diff),
+                     "", "—— 风险与变更分类 ——", config_audit.render_text(audit)]
+        self.cfg_view.setPlainText("\n".join(head))
+
+    def _prune_config_versions(self) -> None:
+        from core import config_snapshot
+
+        device_key = str(self.cfg_device.currentData() or "")
+        if not device_key:
+            return
+        keep = 10
+        if QMessageBox.question(
+                self, "清理旧版本",
+                f"只保留最近 {keep} 个运行/启动版本（各类型分别计数），"
+                "最新一份永不删除。继续？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            removed = config_snapshot.ConfigRepository().delete_expired(
+                workspace_id=self._config_workspace(), device_id=device_key, keep=keep)
+        except Exception as e:  # noqa: BLE001
+            self.cfg_status.setText(f"清理失败：{type(e).__name__}: {e}")
+            return
+        self.cfg_status.setText(f"已清理 {removed} 个旧版本")
+        self._refresh_config_versions()
 
     def _refresh_topology(self):
         if not self._current_sid():
@@ -1261,6 +1510,7 @@ class MainWindow(QMainWindow):
             EventType.TOPOLOGY: self._on_topology,
             EventType.TOPOLOGY_MODEL: self._on_topology_model,
             EventType.COMPLIANCE: self._on_compliance,
+            EventType.CONFIG_SNAPSHOT: self._on_config_snapshot,
         }.get(kind)
         if handler is None:
             self._append_log(f"[事件] 未知事件类型：{kind}\n")
@@ -2180,6 +2430,14 @@ class MainWindow(QMainWindow):
         self.device_refresh_btn.setEnabled(True)
         self.topo_canvas.set_model({"nodes": [], "edges": []})
         self.topo_status.setText("未打开会话：拓扑只显示当前会话的拓扑")
+        # 配置页签是工作区级数据：切组后必须重建设备下拉，否则会拿着上一个
+        # 工作区的设备 key 去采集（后端会拒绝，但界面上会看到别人的设备名）
+        self._config_busy = False
+        self._set_config_buttons(True)
+        self.cfg_device.clear()
+        self.cfg_versions_list.clear()
+        self.cfg_view.clear()
+        self.cfg_status.setText("切换工作区：点「刷新设备」加载本组设备")
         self.topo_detail.clear()
 
     # -------------------------------------------------- 迁移

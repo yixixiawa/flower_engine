@@ -357,6 +357,8 @@ class AgentWorker(QThread):
         elif job.kind == "compliance_scan":
             await self._compliance_scan(job.payload.get("keys") or [],
                                         session=str(job.payload.get("session") or ""))
+        elif job.kind == "config_collect":
+            await self._config_collect(job.payload)
         else:
             self.sig_log.emit(f"[警告] 未知任务：{job.kind}")
 
@@ -818,6 +820,69 @@ class AgentWorker(QThread):
             self.sig_log.emit(f"[等保检查] 失败：{type(e).__name__}: {e}")
         self._emit(EventType.COMPLIANCE, {"report": report},
                    self._session_scope(session))
+
+    # ------------------------------------------------------------ 配置快照
+    async def _config_collect(self, payload: dict) -> None:
+        """采集一台设备的配置并落库（Phase 8 / P8-02）。
+
+        设备必须在当前会话或当前工作区的清单里——不接受界面传来的任意地址，
+        否则「配置快照」会变成一条可以写任意设备的后门。采集失败不产生文件，
+        GUI 只拿到 error，不会看到「成功但内容为空」的假快照。
+        """
+        from core import config_collect, config_snapshot, device_registry
+
+        key = str(payload.get("device") or "").strip()
+        sid = str(payload.get("session") or "")
+        kind = str(payload.get("config_kind") or "running")
+        trigger = str(payload.get("trigger") or "gui")
+        scope = self._session_scope(sid)
+
+        def run() -> dict:
+            if sid:
+                devs = device_registry.session_devices(sid)
+                if not devs:
+                    devs = device_registry.list_devices(
+                        device_registry.workspace_for_session(sid))
+            else:
+                devs = device_registry.list_devices(
+                    device_registry.workspace_for_session(""))
+            device = None
+            for d in devs:
+                if str(d.get("key") or "") == key:
+                    device = d
+                    break
+            if device is None:
+                for d in devs:
+                    addr = (f"{d.get('host')}:{d.get('port')}" if d.get("host")
+                            else str(d.get("serial_port") or ""))
+                    if addr and addr == key:
+                        device = d
+                        break
+            if device is None:
+                raise LookupError(f"设备不在当前会话/工作区清单内：{key or '（未指定）'}")
+            ws = str(device.get("workspace_id")
+                     or device_registry.workspace_for_session(sid))
+            repo = config_snapshot.ConfigRepository()
+            return config_collect.collect_and_save(
+                repo, device, workspace_id=ws, session_id=sid, kind=kind,
+                trigger=trigger)
+
+        self.sig_log.emit(f"[配置] 开始采集（{kind}）：{key or '未指定设备'}")
+        try:
+            record = await asyncio.to_thread(run)
+        except Exception as e:  # noqa: BLE001  采集/落库失败都要让界面看到原因
+            msg = f"{type(e).__name__}: {e}"
+            self.sig_log.emit(f"[配置] 采集失败：{msg}")
+            self._emit(EventType.CONFIG_SNAPSHOT,
+                       {"ok": False, "device_key": key, "kind": kind,
+                        "error": msg, "snapshot": None}, scope)
+            return
+        meta = config_snapshot.meta_of(record)
+        self.sig_log.emit(f"[配置] 已保存快照 {meta['snapshot_id'][:8]}"
+                          f"（{meta['line_count']} 行，{meta['source']}）")
+        self._emit(EventType.CONFIG_SNAPSHOT,
+                   {"ok": True, "device_key": meta["device_id"], "kind": kind,
+                    "error": "", "snapshot": meta}, scope)
 
     # ------------------------------------------------------------ 控制台命令
     async def _command(self, p: dict) -> None:

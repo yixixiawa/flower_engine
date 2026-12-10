@@ -44,6 +44,14 @@ def _isolate_session_roots(tmp_path, monkeypatch):
         monkeypatch.setattr(dr, "ACCESS_PATH", tmp_path / "device_access.json")
     except Exception:
         pass
+    # 配置快照同理：默认根目录是 data/config_snapshots，测试会保存/删除快照，
+    # 不隔离就会往开发者机器的审计目录里写测试配置。
+    try:
+        from core import config_snapshot as cs
+
+        monkeypatch.setattr(cs, "ROOT", tmp_path / "config_snapshots")
+    except Exception:
+        pass
     yield
     # 收尾：清掉进程内钉住的会话与指针缓存，避免污染同进程内的后续测试
     ss._pinned = None
