@@ -36,6 +36,14 @@ def _isolate_session_roots(tmp_path, monkeypatch):
         monkeypatch.setattr(wss, "STORE_FILE", tmp_path / "workspaces.json")
     except Exception:
         pass
+    # 设备运行台账同理：工作区删除/设备迁移会写它，不隔离就会改动开发者机器上
+    # 真实的 data/device_access.json。
+    try:
+        from core import device_registry as dr
+
+        monkeypatch.setattr(dr, "ACCESS_PATH", tmp_path / "device_access.json")
+    except Exception:
+        pass
     yield
     # 收尾：清掉进程内钉住的会话与指针缓存，避免污染同进程内的后续测试
     ss._pinned = None

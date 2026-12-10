@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 from PyQt6.QtCore import QBuffer, QIODevice, QObject, QPointF, QSettings, Qt, QTimer, pyqtSignal
@@ -58,6 +59,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.llama_start import find_mmproj, find_model
+from core import workspace_admin
 from core.event_identity import EventType, GuiEvent, RequestRegistry, RequestState
 from core.workspace_store import DEFAULT_ID, WorkspaceStorageError, WorkspaceStore
 from core.paste_store import save_bytes
@@ -81,6 +83,7 @@ from gui.widgets import (
 )
 from gui.topology_view import TopologyCanvas
 from gui.worker import AgentWorker
+from gui.workspace_dialog import WorkspaceManagerDialog
 
 LOG_TAIL_LINES = 5000
 
@@ -428,6 +431,10 @@ class MainWindow(QMainWindow):
         # 只存内存（不落盘）——没发出去的话本来就没进任何会话，重启丢弃是预期行为。
         self._draft_cache = {"text": "", "images": []}
         self._busy = False
+        # 工作区写入失败的「去重」状态：(最近一次错误文本, 时间)。同一错误连续
+        # 发生时不重复弹窗（P7-06），只留运行日志。
+        self._ws_failure: tuple[str, float] = ("", 0.0)
+        self._ws_dialog: "WorkspaceManagerDialog | None" = None
         # 【Phase 6】请求身份与生命周期隔离：
         # _gui_events  本轮进程内的请求台账（只读判断「事件还有效吗」）
         # _busy_request_id  当前占用 busy 的请求；只有它能复位 busy
@@ -543,6 +550,13 @@ class MainWindow(QMainWindow):
         ws_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         ws_btn.clicked.connect(self._new_workspace)
         layout.addWidget(ws_btn)
+
+        ws_manage_btn = QPushButton("🗂  工作区管理")
+        ws_manage_btn.setObjectName("Secondary")
+        ws_manage_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        ws_manage_btn.setToolTip("查看工作区摘要、切换/重命名/删除，以及迁移会话与设备")
+        ws_manage_btn.clicked.connect(self._open_workspace_manager)
+        layout.addWidget(ws_manage_btn)
 
         label = QLabel("工作区 / 历史记录")
         label.setObjectName("SidebarTitle")
@@ -844,6 +858,9 @@ class MainWindow(QMainWindow):
         self._topo_loaded = False
         self._last_probe_devices = []
         self._topo_model = None
+        # 先把可见内容清掉：探测/构建是异步的，只作废标记的话，回包到达之前
+        # 表格与画布还在展示上一个会话（甚至上一个工作区）的数据。
+        self._clear_session_views()
         text = self.tabs.tabText(self.tabs.currentIndex())
         if text == "设备":
             self._refresh_devices()
@@ -1629,10 +1646,14 @@ class MainWindow(QMainWindow):
         placed: set[str] = set()
 
         def add_header(ws_id: str, name: str, count: int):
-            head = QListWidgetItem(f"▾ {name}   {count}")
+            # ▶ 标记当前工作区：点会话时激活工作区会自动跟随，但用户需要一眼
+            # 看出「现在设备与拓扑属于哪个环境」（P7-01「当前是否激活」）。
+            mark = "▶ " if ws_id == self._active_workspace else "▾ "
+            head = QListWidgetItem(f"{mark}{name}   {count}")
             head.setData(Qt.ItemDataRole.UserRole, "")   # 空 sid = 分组头，点击不切会话
             head.setData(SessionList.WORKSPACE_ROLE, ws_id)
-            head.setToolTip(f"{name}（{count} 个会话，右键可重命名/删除）")
+            head.setToolTip(f"{name}（{count} 个会话，右键可重命名/删除）"
+                            + ("　← 当前工作区" if mark == "▶ " else ""))
             head.setFont(bold)
             self.session_list.addItem(head)
 
@@ -1710,6 +1731,8 @@ class MainWindow(QMainWindow):
         self.chat.clear()
         self._pending_think.clear()
         self._pending_answer.clear()
+        # 欢迎页没有会话：设备/拓扑页签也必须空着，不能留着上一个会话的残影
+        self._clear_session_views()
         self._refresh_session_list()
         self._refresh_welcome()
         if getattr(self, "chat_stack", None) is not None:
@@ -1877,14 +1900,55 @@ class MainWindow(QMainWindow):
         self._refresh_session_list()
 
     # ------------------------------------------------------------ 工作区
-    def _ws_io(self, fn, *args, **kwargs):
-        """工作区写操作的 GUI 边界：落盘失败必须让用户看见，不能静默吞掉。"""
+    def _ws_io(self, fn, *args, _retry: bool = True, **kwargs):
+        """工作区写操作的 GUI 边界：落盘失败必须让用户看见，不能静默吞掉。
+
+        P7-06 的三条约束：
+        - 同一错误在 5 秒内重复发生只弹一次（否则连续失败会刷出一堆对话框）；
+        - 对话框提供「重试」入口，重试只再试一次，不会无限循环；
+        - 失败返回 ``_WS_IO_FAILED``，调用方据此**不执行**「成功才该做」的
+          后续动作（绝不假装切换/改名成功）。
+        """
         try:
             return fn(*args, **kwargs)
         except WorkspaceStorageError as exc:
-            QMessageBox.warning(self, "工作区保存失败",
-                                f"工作区数据未能写入磁盘：\n{exc}\n本次修改未生效。")
+            self._report_ws_failure(exc, fn, args, kwargs if _retry else None)
             return _WS_IO_FAILED
+
+    def _report_ws_failure(self, exc: Exception, fn=None, args=(), kwargs=None) -> None:
+        """把写入失败告诉用户（带去重与重试），返回是否已弹窗。"""
+        msg = str(exc) or type(exc).__name__
+        self._append_log(f"[工作区] 保存失败：{msg}\n")
+        now = time.monotonic()
+        last, last_at = self._ws_failure
+        if workspace_admin.is_duplicate_failure(last, last_at, msg, now):
+            return              # 同一错误短时间重复：只留日志，不再弹窗
+        self._ws_failure = (msg, now)
+
+        box = QMessageBox(
+            QMessageBox.Icon.Warning, "工作区保存失败",
+            f"工作区数据未能写入磁盘：\n{msg}\n本次修改未生效。",
+            QMessageBox.StandardButton.Retry | QMessageBox.StandardButton.Close, self)
+        retry_btn = box.button(QMessageBox.StandardButton.Retry)
+        close_btn = box.button(QMessageBox.StandardButton.Close)
+        if retry_btn is not None:
+            retry_btn.setText("重试")
+        if close_btn is not None:
+            close_btn.setText("暂不重试")
+        if box.exec() != QMessageBox.StandardButton.Retry or fn is None or kwargs is None:
+            return
+        try:
+            fn(*args, **kwargs)
+            self._append_log("[工作区] 重试成功，界面数据可能需刷新\n")
+        except WorkspaceStorageError as again:
+            self._append_log(f"[工作区] 重试仍失败：{again}\n")
+            QMessageBox.warning(self, "工作区保存失败",
+                                f"重试仍未成功：\n{again}\n请检查磁盘空间与文件权限。")
+
+    def _ws_notify(self, title: str, text: str) -> None:
+        """工作区动作的非致命结果提示（统一走这里，避免各处弹窗口径不一）。"""
+        self._append_log(f"[工作区] {title}：{text}\n")
+        QMessageBox.information(self, title, text)
 
     @staticmethod
     def _purge_topology(sid: str) -> None:
@@ -1914,27 +1978,93 @@ class MainWindow(QMainWindow):
         name, ok = QInputDialog.getText(self, "新建工作区", "工作区名称：")
         if not ok or not name.strip():
             return
+        self._create_workspace(name)
+
+    # -------------------------------------------------- 管理入口
+    def _workspace_summaries(self) -> list:
+        """管理界面的数据源：会话数/设备数/快照数/最近更新/是否激活。"""
+        return workspace_admin.summarize(self.workspaces)
+
+    def _workspace_sessions(self, ws_id: str) -> list[tuple[str, str]]:
+        group = self.workspaces.get(ws_id)
+        if group is None:
+            return []
+        wanted = set(group.sessions)
+        return [(s.sid, s.title) for s in self.store.sessions if s.sid in wanted]
+
+    def _workspace_devices(self, ws_id: str) -> list[dict]:
+        try:
+            from core import device_registry
+
+            return device_registry.list_devices(ws_id)
+        except Exception as e:  # noqa: BLE001  清单读不到只影响这一栏
+            self._append_log(f"[工作区] 设备清单读取失败：{type(e).__name__}: {e}\n")
+            return []
+
+    def _build_workspace_dialog(self) -> WorkspaceManagerDialog:
+        """建对话框并接管它的动作（不弹窗，便于测试直接驱动）。"""
+        dlg = WorkspaceManagerDialog(
+            self._workspace_summaries, self._workspace_sessions,
+            self._workspace_devices, self.palette_ref, self)
+        dlg.create_requested.connect(
+            lambda name: self._ws_dialog_action(dlg, self._create_workspace, name))
+        dlg.rename_requested.connect(
+            lambda wid, name: self._ws_dialog_action(
+                dlg, self._rename_workspace, wid, name))
+        dlg.delete_requested.connect(
+            lambda wid: self._ws_dialog_action(dlg, self._delete_workspace, wid))
+        dlg.switch_requested.connect(
+            lambda wid: self._ws_dialog_action(dlg, self._switch_workspace, wid))
+        dlg.move_session_requested.connect(
+            lambda sid, wid: self._ws_dialog_action(
+                dlg, self._move_session_to_workspace, sid, wid, True))
+        dlg.move_device_requested.connect(
+            lambda key, src, dst: self._ws_dialog_action(
+                dlg, self._move_device_to_workspace, key, src, dst))
+        return dlg
+
+    def _ws_dialog_action(self, dlg, fn, *args, **kwargs) -> None:
+        """对话框按钮 → 主窗口动作 → 重新读一遍摘要（动作可能被拒绝）。"""
+        try:
+            fn(*args, **kwargs)
+        finally:
+            if dlg is not None and dlg.isVisible():
+                dlg.reload()
+
+    def _open_workspace_manager(self) -> None:
+        dlg = self._build_workspace_dialog()
+        self._ws_dialog = dlg
+        try:
+            dlg.exec()
+        finally:
+            self._ws_dialog = None
+
+    # -------------------------------------------------- 增删改
+    def _create_workspace(self, name: str):
         ws = self._ws_io(self.workspaces.create, name)
         if ws is _WS_IO_FAILED:
-            return
+            return None
         if ws is None:
-            QMessageBox.information(self, "新建工作区", "该名称已存在或名称为空")
-            return
-        self._active_workspace = ws.id
-        self._refresh_session_list()
+            self._ws_notify("新建工作区", "该名称已存在或名称为空")
+            return None
+        # 新工作区直接成为当前工作区：否则「激活的工作区」与屏幕上的会话
+        # 分属两个环境，正是 P7-02 要消除的不一致。
+        self._switch_workspace(ws.id)
+        return ws
 
-    def _rename_workspace(self, ws_id: str):
+    def _rename_workspace(self, ws_id: str, name: str | None = None):
         ws = self.workspaces.get(ws_id)
         if ws is None:
             return
-        name, ok = QInputDialog.getText(self, "重命名工作区", "新名称：", text=ws.name)
-        if not ok or not name.strip():
-            return
+        if name is None:
+            name, ok = QInputDialog.getText(self, "重命名工作区", "新名称：", text=ws.name)
+            if not ok or not name.strip():
+                return
         renamed = self._ws_io(self.workspaces.rename, ws_id, name)
         if renamed is _WS_IO_FAILED:
             return
         if not renamed:
-            QMessageBox.information(self, "重命名工作区", "名称无效或与已有工作区重名")
+            self._ws_notify("重命名工作区", "名称无效、与已有工作区重名，或该工作区不可改名")
             return
         self._refresh_session_list()
 
@@ -1942,34 +2072,151 @@ class MainWindow(QMainWindow):
         ws = self.workspaces.get(ws_id)
         if ws is None:
             return
-        n = len(ws.sessions)
-        tail = f"（其中 {n} 个会话将回到默认工作区，不会被删除）" if n else ""
-        if QMessageBox.question(self, "删除工作区",
-                                f"确定删除工作区「{ws.name}」？{tail}") \
+        if ws_id == DEFAULT_ID:
+            self._ws_notify("删除工作区", "默认工作区不可删除")
+            return
+        # 删除前先算影响范围：设备与快照数量来自摘要，用户点「是」之前就能看见
+        summary = next((s for s in self._workspace_summaries() if s.id == ws_id), None)
+        devices = summary.device_count if summary else 0
+        snaps = summary.snapshot_count if summary else 0
+        detail = (f"确定删除工作区「{ws.name}」？\n\n"
+                  f"• 会话 {len(ws.sessions)} 个：保留，回到默认工作区\n"
+                  f"• 设备 {devices} 台：迁入默认工作区（种子清单只读）\n"
+                  f"• 拓扑快照 {snaps} 个：不删除，只更新归属\n\n"
+                  "任何一步失败都会回滚，不会留下半迁移状态。")
+        if QMessageBox.question(self, "删除工作区", detail,
+                                QMessageBox.StandardButton.Yes
+                                | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) \
                 != QMessageBox.StandardButton.Yes:
             return
-        # 删除前先捕获 sid：delete() 后工作区已从台账移除，届时查不到归属。
-        affected_sids = list(ws.sessions)
-        old_ws_id = ws.id
-        deleted = self._ws_io(self.workspaces.delete, ws_id)
-        if deleted is _WS_IO_FAILED or not deleted:
-            return
-        # Phase 4：拓扑快照按数据保留策略处理——会话退回默认组、快照不删，
-        # 只更新元数据里的 workspace_id，保证一致性检查通过。
         try:
-            from core.topology_repository import TopologyRepository
-
-            TopologyRepository().reassign_workspace(old_ws_id, DEFAULT_ID, affected_sids)
-        except Exception:  # noqa: BLE001  归属更新是附带操作，不阻断工作区删除
-            pass
-        if self._active_workspace == ws_id:
+            report = workspace_admin.delete_workspace(self.workspaces, ws_id)
+        except WorkspaceStorageError as exc:
+            self._report_ws_failure(exc)
+            return
+        if not report.ok:
+            self._ws_notify("删除工作区", report.describe())
+            self._refresh_session_list()
+            return
+        if self._active_workspace == ws_id or self.workspaces.get(self._active_workspace) is None:
             self._active_workspace = DEFAULT_ID
         self._refresh_session_list()
+        # 会话已被搬回默认工作区：当前会话如果属于被删工作区，视图要按新归属重载
+        self._invalidate_session_views()
+        self._append_log(f"[工作区] {report.describe()}\n")
 
-    def _move_session_to_workspace(self, sid: str, ws_id: str):
-        moved = self._ws_io(self.workspaces.move_session, sid, ws_id)
-        if moved is not _WS_IO_FAILED and moved:
+    # -------------------------------------------------- 切换
+    def _switch_workspace(self, ws_id: str) -> bool:
+        """切换工作区：确认请求策略 → 台账落盘 → 视图整体换血。
+
+        三步的顺序不能调：先落盘再动界面，落盘失败时界面仍停在原工作区，
+        不会出现「界面切了、台账没切」的假成功。
+        """
+        target = self.workspaces.get(ws_id)
+        if target is None:
+            self._ws_notify("切换工作区", "该工作区不存在（可能已被删除）")
+            return False
+        if self._active_workspace == ws_id:
             self._refresh_session_list()
+            return True
+
+        # 1) 活动请求策略：中止还是放弃切换，交给用户决定
+        if self._busy_request_id or self._busy:
+            choice = QMessageBox.question(
+                self, "切换工作区",
+                "当前会话还有请求正在运行。\n\n"
+                "切换工作区会中止本轮请求（已生成的片段保留在对话区），确定继续？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if choice != QMessageBox.StandardButton.Yes:
+                return False
+            self._cancel_current_request()
+
+        # 2) 台账切换：失败就什么都不动
+        try:
+            ok = workspace_admin.switch(self.workspaces, ws_id)
+        except WorkspaceStorageError as exc:
+            self._report_ws_failure(exc)
+            return False
+        if not ok:
+            self._ws_notify("切换工作区", "工作区台账拒绝了本次切换（工作区可能已被删除）")
+            return False
+
+        # 3) 视图：目标工作区最近使用的会话；没有会话就回欢迎页
+        members = [s for s in self.store.sessions
+                   if self.workspaces.workspace_of(s.sid) == ws_id]
+        if members:
+            if self.current_session is None or self.current_session.sid != members[0].sid:
+                self._switch_session(members[0].sid)
+            else:
+                self._invalidate_session_views()
+        else:
+            self._stash_draft()
+            self.chat.clear()
+            self._active_bubble = None
+            self._pending_think.clear()
+            self._pending_answer.clear()
+            self._clear_session_views()
+            self._show_welcome()
+        self._refresh_session_list()
+        self._append_log(f"[工作区] 已切换到「{target.name}」\n")
+        return True
+
+    def _clear_session_views(self) -> None:
+        """立刻清空设备/拓扑页签，不等待异步结果。
+
+        P7-02 要求「不得把旧工作区的设备和拓扑短暂显示在新工作区」：探测是异步的，
+        只作废缓存标记的话，回包到达前表格里仍是上一个环境的设备。
+        """
+        self._device_probed = False
+        self._topo_loaded = False
+        self._device_gen += 1          # 作废在途探测（旧回包会被代号拦掉）
+        self._device_busy = False
+        self._last_probe_devices = []
+        self._topo_model = None
+        self.device_table.setRowCount(0)
+        self.device_summary.setText("未打开会话：设备视图跟随当前会话")
+        self.device_refresh_btn.setEnabled(True)
+        self.topo_canvas.set_model({"nodes": [], "edges": []})
+        self.topo_status.setText("未打开会话：拓扑只显示当前会话的拓扑")
+        self.topo_detail.clear()
+
+    # -------------------------------------------------- 迁移
+    def _move_session_to_workspace(self, sid: str, ws_id: str,
+                                   move_devices: bool = False) -> bool:
+        try:
+            report = workspace_admin.move_session(
+                self.workspaces, sid, ws_id, move_devices=move_devices)
+        except WorkspaceStorageError as exc:
+            self._report_ws_failure(exc)
+            return False
+        if not report.ok:
+            self._ws_notify("移动会话", report.describe())
+            return False
+        self._refresh_session_list()
+        # 设备身份按工作区隔离：会话换了工作区，设备页签必须按新归属重读
+        if self.current_session is not None and self.current_session.sid == sid:
+            self._invalidate_session_views()
+        self._append_log(f"[工作区] {report.describe()}\n")
+        if report.devices_failed:
+            self._ws_notify("移动会话", report.describe())
+        return True
+
+    def _move_device_to_workspace(self, device_key: str, source_ws: str,
+                                  target_ws: str) -> bool:
+        try:
+            report = workspace_admin.move_device(
+                self.workspaces, source_ws, target_ws, device_key)
+        except Exception as exc:  # noqa: BLE001  设备台账异常也要让用户看见
+            self._ws_notify("移动设备", f"{type(exc).__name__}: {exc}")
+            return False
+        if not report.ok:
+            self._ws_notify("移动设备", report.describe())
+            return False
+        self._append_log(f"[工作区] {report.describe()}\n")
+        self._invalidate_session_views()
+        return True
 
     def _export_session(self):
         if self.current_session is None:
