@@ -221,3 +221,199 @@ def test_discover_topology_scopes_devices_and_snapshot(monkeypatch):
     assert seen["devs"] == fake_devices
     assert seen["session"] == "sess-disc"
     assert "sess-disc" in out  # 落盘提示带会话标识
+
+
+# ---------------------------------------------------------------- Phase 4 收口：Repository
+def test_repo_load_save_roundtrip_with_metadata():
+    """Repository 保存的快照带 v2 元数据（workspace/session/version/updated_at）。"""
+    from core.topology_repository import META_KEY, SNAPSHOT_VERSION, TopologyRepository
+
+    sid = "repo-sess-1"
+    topo = tf.Topology(devices=["10.2.0.1:2001"], generated="2026-12-11 00:00:00")
+    repo = TopologyRepository()
+    path = repo.save_flood(topo, session=sid)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    meta = data[META_KEY]
+    assert meta["version"] == SNAPSHOT_VERSION
+    assert meta["session_id"] == sid
+    assert meta["workspace_id"]  # 反查落到 default 或指定工作区
+    assert meta["updated_at"]
+    assert repo.load_flood(session=sid).devices == ["10.2.0.1:2001"]
+
+
+def test_repo_migrates_legacy_v1_snapshot():
+    """v1 裸快照（无 _meta）被识别并迁移为 v2，不丢拓扑数据。"""
+    from core.topology_repository import META_KEY, SNAPSHOT_VERSION, TopologyRepository
+
+    sid = "legacy-sess"
+    _write_flood(sid, "10.3.0.1:2001", "SW-LEGACY")  # 裸快照，无 _meta
+    repo = TopologyRepository()
+    assert repo.flood_meta(sid)["legacy"] is True
+    assert repo.migrate_legacy(session=sid) is True
+    data = json.loads(repo.flood_path(sid).read_text(encoding="utf-8"))
+    assert data[META_KEY]["version"] == SNAPSHOT_VERSION
+    assert data["devices"] == ["10.3.0.1:2001"]  # 数据未丢
+    assert repo.flood_meta(sid)["legacy"] is False
+    assert repo.migrate_legacy(session=sid) is False  # 幂等
+
+
+def test_repo_consistency_detects_session_mismatch():
+    """快照标记的 session 与路径 sid 不符时，一致性检查报 session_mismatch。"""
+    from core.topology_repository import META_KEY, TopologyRepository
+
+    sid = "sess-owner"
+    topo = tf.Topology(devices=["10.4.0.1:2001"], generated="2026-12-11 00:00:00")
+    TopologyRepository().save_flood(topo, session=sid)
+    # 篡改 _meta.session_id 模拟串味
+    path = tf.session_snapshot_path(sid)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data[META_KEY]["session_id"] = "sess-other"
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    report = TopologyRepository().check_consistency(session=sid)
+    assert report["ok"] is False
+    codes = {i["code"] for i in report["issues"]}
+    assert "session_mismatch" in codes
+
+
+def test_repo_consistency_detects_workspace_mismatch():
+    """快照 workspace 与反查结果不符时报 workspace_mismatch。"""
+    from core.topology_repository import META_KEY, TopologyRepository
+
+    sid = "sess-ws"
+    topo = tf.Topology(devices=["10.5.0.1:2001"], generated="2026-12-11 00:00:00")
+    repo = TopologyRepository()
+    ws_expected, _ = repo.scope(sid)
+    repo.save_flood(topo, session=sid)
+    path = repo.flood_path(sid)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data[META_KEY]["workspace_id"] = "ws-wrong" if ws_expected != "ws-wrong" else "ws-other"
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    report = repo.check_consistency(session=sid)
+    assert any(i["code"] == "workspace_mismatch" for i in report["issues"])
+
+
+def test_repo_consistency_ok_for_fresh_v2():
+    """刚保存的 v2 快照一致性检查应为 ok。"""
+    from core.topology_repository import TopologyRepository
+
+    sid = "sess-fresh"
+    topo = tf.Topology(devices=["10.6.0.1:2001"], generated="2026-12-11 00:00:00")
+    TopologyRepository().save_flood(topo, session=sid)
+    report = TopologyRepository().check_consistency(session=sid)
+    assert report["ok"] is True and report["issues"] == []
+
+
+def test_repo_purge_session_removes_both_snapshots():
+    """删会话清理泛洪 + 视觉两份快照。"""
+    from core.topology_repository import TopologyRepository
+
+    sid = "sess-purge"
+    _write_flood(sid, "10.7.0.1:2001", "SW-P")
+    _write_vision(sid, "待删拓扑")
+    fpath = tf.session_snapshot_path(sid)
+    vpath, _ = auto_topology.session_snapshot_paths(sid)
+    assert fpath.exists() and vpath.exists()
+    removed = TopologyRepository().purge_session(sid)
+    assert len(removed) == 2
+    assert not fpath.exists() and not vpath.exists()
+
+
+def test_vision_save_also_carries_metadata():
+    """视觉巡检落盘也带 v2 元数据。"""
+    from core.topology_repository import META_KEY, SNAPSHOT_VERSION, TopologyRepository
+
+    sid = "vision-meta"
+    auto_topology._save_snapshot({"description": "拓扑 A", "time": "2026-12-11 00:00:00"},
+                                 session=sid)
+    jp, _ = auto_topology.session_snapshot_paths(sid)
+    data = json.loads(jp.read_text(encoding="utf-8"))
+    assert data[META_KEY]["version"] == SNAPSHOT_VERSION
+    assert data[META_KEY]["kind"] == "vision"
+    assert TopologyRepository().vision_meta(sid)["session_id"] == sid
+
+
+def test_repo_reassign_workspace_updates_metadata(monkeypatch):
+    """删工作区后归属更新：快照 workspace_id 从旧值改到新值，数据保留。"""
+    from core import workspace_store as wss
+    from core.topology_repository import META_KEY, TopologyRepository
+
+    sid = "sess-move"
+    ws = wss.WorkspaceStore()
+    old = ws.create("待删工作区", sessions=[sid])
+    assert old is not None
+    topo = tf.Topology(devices=["10.8.0.1:2001"], generated="2026-12-11 00:00:00")
+    # 显式写旧工作区归属
+    from core.topology_repository import build_meta
+
+    path = tf.session_snapshot_path(sid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = topo.to_dict()
+    data[META_KEY] = build_meta(sid, old.id, "flood")
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    changed = TopologyRepository().reassign_workspace(old.id, "default")
+    assert changed >= 1
+    after = json.loads(path.read_text(encoding="utf-8"))
+    assert after[META_KEY]["workspace_id"] == "default"
+    assert after["devices"] == ["10.8.0.1:2001"]
+
+
+def test_device_manual_topology_uses_repository(monkeypatch):
+    """topology_for_device 走 Repository，按会话读自己的快照。"""
+    from core import device_manual as dm
+
+    _write_flood("dm-sess", "10.10.0.1:2001", "SW-DM")
+    # 给这份快照补一条链路，验证邻居抽取
+    path = tf.session_snapshot_path("dm-sess")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["links"] = [{"a_device": "10.10.0.1:2001", "a_interface": "GE0/0/1",
+                      "b_device": "AR1", "b_interface": "GE0/0/0",
+                      "evidence": "lldp", "confidence": "high"}]
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    text = dm.topology_for_device("10.10.0.1:2001", session="dm-sess")
+    assert "AR1" in text and "GE0/0/1" in text
+
+
+def test_repo_reassign_uses_explicit_sids_after_delete():
+    """删工作区后台账查不到旧工作区——显式传 sids 仍能完成归属更新。"""
+    from core.topology_repository import META_KEY, TopologyRepository
+
+    sid = "sess-after-delete"
+    topo = tf.Topology(devices=["10.11.0.1:2001"], generated="2026-12-11 00:00:00")
+    repo = TopologyRepository()
+    path = tf.session_snapshot_path(sid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    from core.topology_repository import build_meta
+
+    data = topo.to_dict()
+    data[META_KEY] = build_meta(sid, "ws-gone", "flood")
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    # 旧工作区已不在台账，传空 sids=None 会查不到；显式传 sid 才有效
+    assert repo.reassign_workspace("ws-gone", "default", [sid]) == 1
+    after = json.loads(path.read_text(encoding="utf-8"))
+    assert after[META_KEY]["workspace_id"] == "default"
+
+
+def test_repo_reassign_uses_explicit_sids_after_delete():
+    """删工作区后台账查不到旧工作区——显式传 sids 仍能完成归属更新。"""
+    from core.topology_repository import META_KEY, TopologyRepository
+
+    sid = "sess-after-delete"
+    topo = tf.Topology(devices=["10.11.0.1:2001"], generated="2026-12-11 00:00:00")
+    repo = TopologyRepository()
+    path = tf.session_snapshot_path(sid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    from core.topology_repository import build_meta
+
+    data = topo.to_dict()
+    data[META_KEY] = build_meta(sid, "ws-gone", "flood")
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    # 旧工作区已不在台账，传空 sids=None 会查不到；显式传 sid 才有效
+    assert repo.reassign_workspace("ws-gone", "default", [sid]) == 1
+    after = json.loads(path.read_text(encoding="utf-8"))
+    assert after[META_KEY]["workspace_id"] == "default"

@@ -268,18 +268,9 @@ def _flooded_topology_context(max_chars: int = 1200, session: str = "") -> str:
     保持 CLI / 老测试的兼容行为。
     """
     try:
-        from core import topology_flood
+        from core.topology_repository import TopologyRepository
 
-        topo = topology_flood.load_snapshot(session=session)
-        if topo is None or not topo.devices:
-            return ""
-        age = topology_flood.snapshot_age_min(session=session)
-        body = topology_flood.context_for_model(topo, max_chars=max_chars)
-        head = ("\n\n【实测拓扑（LLDP/MAC 泛洪发现，可信度高于图片识读；"
-                "与图片结论冲突时以本段为准）】\n")
-        if age is not None:
-            body += f"\n（快照约 {age} 分钟前生成；需要最新状态时调用 discover_topology 重新探测）"
-        return head + body
+        return TopologyRepository().flood_context(session=session, max_chars=max_chars)
     except Exception:
         return ""
 
@@ -451,9 +442,9 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
         # Phase 4：传冻结的 sid，优先读会话自己的快照，避免跨会话串味；
         # 旧调用（无 session）仍读全局快照，CLI / 老测试行为不变。
         try:
-            from core.auto_topology import context_for_model
+            from core.topology_repository import TopologyRepository
 
-            system_text += context_for_model(session=sid)
+            system_text += TopologyRepository().vision_context(session=sid)
         except Exception:
             pass
         # 实测拓扑（LLDP/MAC 泛洪发现，比图片识读更可信）

@@ -86,7 +86,7 @@ def create_device_manual(device: str, vendor: str = "", model: str = "",
 
                 config = dm.fetch_current_config(host, port=int(port or 0),
                                                  timeout=30.0)
-                topo = dm.topology_for_device(name)
+                topo = dm.topology_for_device(name, session=session)
                 res = dm.wiki_enrich(name, config, topo, session=session)
                 if res["ok"]:
                     wiki_tail = (f"\n———— Wiki 自动生成 ————\n"

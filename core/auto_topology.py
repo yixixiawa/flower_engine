@@ -93,7 +93,15 @@ def _save_snapshot(result: dict, session: str = "") -> None:
     path, md_path = _resolve_paths(session)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(result, ensure_ascii=False, indent=2),
+        # Phase 4：写入作用域元数据（repository 延迟 import 避免环）。
+        payload = dict(result)
+        try:
+            from core.topology_repository import META_KEY, build_meta
+
+            payload[META_KEY] = build_meta(session=session, kind="vision")
+        except Exception:  # noqa: BLE001
+            pass
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
                         encoding="utf-8")
         head = (f"# 当前拓扑快照\n\n"
                 f"- 采集时间：{result.get('time', '')}\n"

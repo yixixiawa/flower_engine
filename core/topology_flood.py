@@ -999,6 +999,14 @@ def save_snapshot(topo: Topology, path: Path | None = None,
     data = topo.to_dict()
     data["_说明"] = ("拓扑泛洪发现的实测结果（display lldp neighbor / display mac-address）。"
                      "由 core/topology_flood.py 生成，可被人工核对并覆盖。")
+    # Phase 4：写入作用域元数据。任何写路径（Repository / 直接调用 / MCP）都带 _meta，
+    # 保证一致性检查与迁移有据可依。延迟 import 避免与 repository 形成环。
+    try:
+        from core.topology_repository import META_KEY, build_meta
+
+        data[META_KEY] = build_meta(session=session, kind="flood")
+    except Exception:  # noqa: BLE001  元数据失败不影响快照本体落盘
+        pass
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 

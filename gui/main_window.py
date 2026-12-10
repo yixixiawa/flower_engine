@@ -1605,6 +1605,7 @@ class MainWindow(QMainWindow):
                 and self.store.get(old.sid) is not None):
             self.store.delete(old.sid)
             self._ws_io(self.workspaces.remove_session, old.sid)
+            self._purge_topology(old.sid)
         self.current_session = session
         # 记住当前工作区：接着「新建会话」时新会话归入同一分组
         self._active_workspace = self.workspaces.workspace_of(sid)
@@ -1647,6 +1648,7 @@ class MainWindow(QMainWindow):
         was_current = self.current_session is not None and self.current_session.sid == sid
         self.store.delete(sid)
         self._ws_io(self.workspaces.remove_session, sid)   # 工作区只清引用，不删工作区本身
+        self._purge_topology(sid)                          # 清理该会话的拓扑快照
         if not was_current:
             self._refresh_session_list()
             return
@@ -1677,6 +1679,22 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "工作区保存失败",
                                 f"工作区数据未能写入磁盘：\n{exc}\n本次修改未生效。")
             return _WS_IO_FAILED
+
+    @staticmethod
+    def _purge_topology(sid: str) -> None:
+        """删除会话时清理其拓扑快照（Phase 4：统一走 TopologyRepository）。
+
+        清理失败只记日志、不阻断会话删除——会话本体已删，残留快照是孤儿文件，
+        一致性检查会报告，但不能因此让用户的删除操作失败。
+        """
+        try:
+            from core.topology_repository import TopologyRepository
+
+            removed = TopologyRepository().purge_session(sid)
+            if removed:
+                print(f"[拓扑清理] 会话 {sid} 的快照已删除：{[p.name for p in removed]}")
+        except Exception:  # noqa: BLE001  清理是附带操作
+            pass
 
     @property
     def _active_workspace(self) -> str:
@@ -1724,9 +1742,20 @@ class MainWindow(QMainWindow):
                                 f"确定删除工作区「{ws.name}」？{tail}") \
                 != QMessageBox.StandardButton.Yes:
             return
+        # 删除前先捕获 sid：delete() 后工作区已从台账移除，届时查不到归属。
+        affected_sids = list(ws.sessions)
+        old_ws_id = ws.id
         deleted = self._ws_io(self.workspaces.delete, ws_id)
         if deleted is _WS_IO_FAILED or not deleted:
             return
+        # Phase 4：拓扑快照按数据保留策略处理——会话退回默认组、快照不删，
+        # 只更新元数据里的 workspace_id，保证一致性检查通过。
+        try:
+            from core.topology_repository import TopologyRepository
+
+            TopologyRepository().reassign_workspace(old_ws_id, DEFAULT_ID, affected_sids)
+        except Exception:  # noqa: BLE001  归属更新是附带操作，不阻断工作区删除
+            pass
         if self._active_workspace == ws_id:
             self._active_workspace = DEFAULT_ID
         self._refresh_session_list()
@@ -1820,7 +1849,8 @@ class MainWindow(QMainWindow):
             # 手动触发自动巡检（force=True：无视画面差分，重新识读）
             self._echo("自动拓扑巡检：截取 eNSP/虚拟机窗口并识读…")
             self.worker.submit("auto_vision", force=True,
-                               keyword=rest or None)
+                               keyword=rest or None,
+                               sid=self.current_session.sid if self.current_session else "")
         elif cmd == "autovision":
             arg = rest.lower()
             if arg in ("on", "开", "1", "true"):

@@ -279,7 +279,8 @@ class AgentWorker(QThread):
             await self._emit_services()
         elif job.kind == "auto_vision":
             await self._auto_vision(force=bool(job.payload.get("force")),
-                                    keyword=job.payload.get("keyword") or None)
+                                    keyword=job.payload.get("keyword") or None,
+                                    session=str(job.payload.get("sid") or ""))
         elif job.kind == "reload_providers":
             load_providers(refresh=True)
             self.sig_providers.emit(provider_summary())
@@ -544,7 +545,8 @@ class AgentWorker(QThread):
             self.sig_log.emit(f"[警告] 本地视觉服务启动失败：{type(e).__name__}: {e}")
 
     # ------------------------------------------------------------ 自动拓扑巡检
-    async def _auto_vision(self, force: bool = False, keyword: str | None = None) -> None:
+    async def _auto_vision(self, force: bool = False, keyword: str | None = None,
+                           session: str = "") -> None:
         """启动时/手动触发的拓扑巡检：截图 → 本地识读 → 快照落盘 → 界面播报。
 
         透明化（用户要求）：执行前先把「要做什么、图存哪、怎么关」发到运行日志，
@@ -560,7 +562,8 @@ class AgentWorker(QThread):
         try:
             await self._ensure_vision()
             result = await asyncio.to_thread(
-                auto_topology.auto_inspect, keyword, None, force, False)
+                auto_topology.auto_inspect, keyword, None, force, False,
+                None, None, session)
             self.sig_topology.emit(auto_topology.render_result(result))
         except Exception as e:
             self.sig_log.emit(f"[自动拓扑巡检] 失败：{type(e).__name__}: {e}（不影响对话）")

@@ -267,14 +267,16 @@ def fetch_current_config(host: str, port: int = 0, username: str = "",
         sess.close()
 
 
-def topology_for_device(name: str, max_chars: int = 1500) -> str:
-    """从实测拓扑快照里抠出与本设备相关的邻居/层级信息（供 Wiki 生成用）。"""
+def topology_for_device(name: str, max_chars: int = 1500, session: str = "") -> str:
+    """从实测拓扑快照里抠出与本设备相关的邻居/层级信息（供 Wiki 生成用）。
+
+    Phase 4：走 TopologyRepository 按会话读快照，避免 A 设备的 Wiki 抄进 B 会话的邻居。
+    session 为空时回落全局（兼容 CLI / 老调用）。
+    """
     try:
-        from core import topology_flood
-    except Exception:
-        return ""
-    try:
-        topo = topology_flood.load_snapshot()
+        from core.topology_repository import TopologyRepository
+
+        topo = TopologyRepository().load_flood(session=session)
     except Exception:
         return ""
     if topo is None or not topo.devices:
