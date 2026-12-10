@@ -948,8 +948,53 @@ def context_for_model(topo: Topology, max_chars: int = 1800) -> str:
 
 # ---------------------------------------------------------------- 落盘
 
-def save_snapshot(topo: Topology, path: Path = SNAPSHOT_PATH) -> Path:
-    """把发现的拓扑落盘（供下次启动直接复用，避免每次都泛洪）。"""
+def session_snapshot_path(sid: str) -> Path:
+    """某会话自己的泛洪快照路径（Phase 4：与拓扑模型同路径约定）。
+
+    与 core/topology_model.session_snapshot_path() 指向同一文件——泛洪发现落盘、
+    拓扑绘图读取都走这里，保证「发现→注入→绘图」三处读的是同一份会话快照。
+    """
+    from core.session_skills import session_dir
+
+    return session_dir(sid) / "topology_discovered.json"
+
+
+def _resolve_load_path(path: Path | None, session: str) -> Path:
+    """读路径：会话快照优先；会话没有自己的快照才回落全局（兼容旧数据 / CLI）。
+
+    显式传了 ``path`` 时以它为准（测试注入、CLI --from-snapshot 的老行为）。
+    """
+    if path is not None:
+        return path
+    if session:
+        candidate = session_snapshot_path(session)
+        if candidate.exists():
+            return candidate
+    return SNAPSHOT_PATH
+
+
+def _resolve_save_path(path: Path | None, session: str) -> Path:
+    """写路径：给了 session 就**一律**写会话自己的快照，不看它是否已存在。
+
+    读路径用「存在才用、否则回落全局」做兼容；写路径绝不能复用这个逻辑——
+    否则会话第一次泛洪发现时快照还不存在，就会被写进全局文件，A 会话的
+    拓扑就会污染全局、B 会话读到（Phase 4 要消除的正是这种串味）。
+    """
+    if path is not None:
+        return path
+    if session:
+        return session_snapshot_path(session)
+    return SNAPSHOT_PATH
+
+
+def save_snapshot(topo: Topology, path: Path | None = None,
+                  session: str = "") -> Path:
+    """把发现的拓扑落盘（供下次启动直接复用，避免每次都泛洪）。
+
+    ``session`` 非空且未显式给 ``path`` 时写到会话自己的快照目录；
+    否则写全局 SNAPSHOT_PATH（旧行为，CLI / 老调用不变）。
+    """
+    path = _resolve_save_path(path, session)
     path.parent.mkdir(parents=True, exist_ok=True)
     data = topo.to_dict()
     data["_说明"] = ("拓扑泛洪发现的实测结果（display lldp neighbor / display mac-address）。"
@@ -958,8 +1003,9 @@ def save_snapshot(topo: Topology, path: Path = SNAPSHOT_PATH) -> Path:
     return path
 
 
-def load_snapshot(path: Path = SNAPSHOT_PATH) -> Topology | None:
-    """读取上次的发现结果。"""
+def load_snapshot(path: Path | None = None, session: str = "") -> Topology | None:
+    """读取上次的发现结果（会话快照优先，回落全局）。"""
+    path = _resolve_load_path(path, session)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
@@ -980,8 +1026,10 @@ def load_snapshot(path: Path = SNAPSHOT_PATH) -> Topology | None:
     return topo
 
 
-def snapshot_age_min(path: Path = SNAPSHOT_PATH) -> float | None:
+def snapshot_age_min(path: Path | None = None, session: str = "") -> float | None:
+    """快照距今多少分钟（读的是与 load_snapshot 同一份文件，避免年龄错配）。"""
     import os
+    path = _resolve_load_path(path, session)
     try:
         return round((time.time() - os.path.getmtime(path)) / 60.0, 1)
     except Exception:
@@ -992,17 +1040,23 @@ def snapshot_age_min(path: Path = SNAPSHOT_PATH) -> float | None:
 
 def discover(devices: list[dict] | None = None, roots: list[str] | None = None,
              workers: int = DEFAULT_WORKERS, timeout: float = DEFAULT_TIMEOUT,
-             save: bool = False, session_factory=None, progress=None) -> Topology:
-    """一步到位：泛洪 → 解析 → 推导 → 返回拓扑。"""
+             save: bool = False, session_factory=None, progress=None,
+             session: str = "") -> Topology:
+    """一步到位：泛洪 → 解析 → 推导 → 返回拓扑。
+
+    ``save=True`` 且给了 ``session`` 时，快照写到该会话自己的目录；否则全局。
+    ``devices`` 为空时也从注册表按会话作用域取设备（Phase 4 隔离）。
+    """
     if devices is None:
-        from core.device_registry import list_devices
-        devices = [d for d in list_devices() if d.get("transport") == "telnet"]
+        from core.device_registry import list_devices, workspace_for_session
+        ws = workspace_for_session(session)
+        devices = [d for d in list_devices(ws) if d.get("transport") == "telnet"]
     results = flood_all(devices, workers=workers, timeout=timeout,
                         progress=progress) if session_factory is None else \
         _flood_seq(devices, timeout, session_factory, progress)
     topo = build_topology(results, devices=devices, roots=roots)
     if save:
-        save_snapshot(topo)
+        save_snapshot(topo, session=session)
     return topo
 
 

@@ -54,30 +54,54 @@ def notice(keyword: str | None = None) -> str:
 
 # ---------------------------------------------------------------- 快照读写
 
-def load_snapshot() -> dict | None:
-    """读取上次巡检快照（无 / 损坏时返回 None）"""
-    if not SNAPSHOT_JSON.exists():
+def session_snapshot_paths(sid: str) -> tuple[Path, Path]:
+    """某会话自己的视觉巡检快照路径（JSON + Markdown）。
+
+    Phase 4：巡检结论按会话落盘，避免 A 会话「看到的拓扑」被注入 B 会话。
+    与泛洪快照同在 ``session/<sid>/`` 下，仅文件名不同。
+    """
+    from core.session_skills import session_dir
+
+    base = session_dir(sid)
+    return base / "topology_snapshot.json", base / "topology_snapshot.md"
+
+
+def _resolve_paths(session: str) -> tuple[Path, Path]:
+    """会话快照路径；无 session 时回落全局路径（兼容 CLI / 老测试）。"""
+    if session:
+        return session_snapshot_paths(session)
+    return SNAPSHOT_JSON, SNAPSHOT_MD
+
+
+def load_snapshot(session: str = "") -> dict | None:
+    """读取上次巡检快照（会话快照优先，回落全局；无 / 损坏时返回 None）"""
+    path, _ = _resolve_paths(session)
+    if not path.exists():
         return None
     try:
-        data = json.loads(SNAPSHOT_JSON.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else None
     except (json.JSONDecodeError, OSError):
         return None
 
 
-def _save_snapshot(result: dict) -> None:
-    """巡检结论落盘：JSON（机器读）+ Markdown（人读）"""
+def _save_snapshot(result: dict, session: str = "") -> None:
+    """巡检结论落盘：JSON（机器读）+ Markdown（人读）。
+
+    session 非空写到会话自己的目录；否则写全局（旧行为）。
+    """
+    path, md_path = _resolve_paths(session)
     try:
-        SNAPSHOT_JSON.parent.mkdir(parents=True, exist_ok=True)
-        SNAPSHOT_JSON.write_text(json.dumps(result, ensure_ascii=False, indent=2),
-                                 encoding="utf-8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(result, ensure_ascii=False, indent=2),
+                        encoding="utf-8")
         head = (f"# 当前拓扑快照\n\n"
                 f"- 采集时间：{result.get('time', '')}\n"
                 f"- 来源窗口：{result.get('window', '')}\n"
                 f"- 截图：{result.get('image', '')}\n"
                 f"- 模型：{result.get('model', '')}\n\n"
                 f"## 模型识读结论\n\n{result.get('description', '').strip()}\n")
-        SNAPSHOT_MD.write_text(head, encoding="utf-8")
+        md_path.write_text(head, encoding="utf-8")
     except OSError:
         pass
 
@@ -99,9 +123,12 @@ def snapshot_fresh(max_age_h: float = SNAPSHOT_MAX_AGE_H, snapshot: dict | None 
     return age is not None and age <= max_age_h
 
 
-def context_for_model(max_chars: int = CONTEXT_MAX_CHARS) -> str:
-    """把快照结论做成可拼进系统提示词的段落（不新鲜/为空时返回空串）"""
-    snap = load_snapshot()
+def context_for_model(max_chars: int = CONTEXT_MAX_CHARS, session: str = "") -> str:
+    """把快照结论做成可拼进系统提示词的段落（不新鲜/为空时返回空串）。
+
+    Phase 4：session 非空时读会话自己的巡检快照，避免跨会话串味。
+    """
+    snap = load_snapshot(session=session)
     if not snap or not snapshot_fresh(snapshot=snap):
         return ""
     desc = (snap.get("description") or "").strip()
@@ -119,7 +146,7 @@ def context_for_model(max_chars: int = CONTEXT_MAX_CHARS) -> str:
 
 def auto_inspect(keyword: str | None = None, provider=None, force: bool = False,
                  show_thinking: bool = False,
-                 on_think=None, on_answer=None) -> dict:
+                 on_think=None, on_answer=None, session: str = "") -> dict:
     """执行一次自动巡检（阻塞；GUI 请放线程里跑）。
 
     流程：截图（OpenCV 预处理 + 差分）→ 按需跳过 → 本地多模态识读 → 落盘快照。
@@ -130,6 +157,7 @@ def auto_inspect(keyword: str | None = None, provider=None, force: bool = False,
         force: True 时无视差分直接重新识图
         show_thinking: 打印/回调模型思考过程
         on_think / on_answer: 流式回调（GUI 打字机用）
+        session: 本轮巡检归属的会话；非空时快照写到该会话目录（Phase 4 隔离）
 
     Returns:
         {ok, action, image, window, changed, description, summary, message, model}
@@ -150,7 +178,7 @@ def auto_inspect(keyword: str | None = None, provider=None, force: bool = False,
     result["changed"] = cap.get("changed", 1.0)
 
     # 2) 画面没变 + 已有新鲜快照 → 跳过识图，复用结论
-    prev = load_snapshot()
+    prev = load_snapshot(session=session)
     if (not force and prev and prev.get("description")
             and snapshot_fresh(snapshot=prev)
             and cap.get("changed", 1.0) < screen_capture.CHANGED_RATIO):
@@ -192,7 +220,7 @@ def auto_inspect(keyword: str | None = None, provider=None, force: bool = False,
         "message": (f"已截取「{cap['window']['title']}」并由 {prov.name} 完成识读"
                     f"（{time.time() - started:.0f}s）"),
     })
-    _save_snapshot(result)
+    _save_snapshot(result, session=session)
     return result
 
 
