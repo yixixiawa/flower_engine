@@ -18,6 +18,7 @@ SERVERS: dict[str, str] = {
     "device-manual": "mcp_tools.manual_server",
     "data-report": "mcp_tools.report_server",
     "topology": "mcp_tools.topology_server",
+    "topology-analysis": "mcp_tools.topology_analysis_server",
     "vision": "mcp_tools.vision_server",
     "workflow": "mcp_tools.workflow_server",
     "search": "mcp_tools.internet",

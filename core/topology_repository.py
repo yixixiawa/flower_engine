@@ -238,7 +238,11 @@ class TopologyRepository:
 
     # ------------------------------------------------------------ 清理
     def purge_session(self, sid: str) -> list[Path]:
-        """删除会话的拓扑快照（删会话时调用）。返回被删文件列表。"""
+        """删除会话的拓扑快照（删会话时调用）。返回被删文件列表。
+
+        Phase 10：连同 ``session/<sid>/topology_history/`` 的归档快照一起清掉——
+        归档里有完整的链路与地址信息，留一个「已删会话」的拓扑档案没有意义。
+        """
         from core import auto_topology, topology_flood
 
         sid = str(sid or "")
@@ -252,6 +256,12 @@ class TopologyRepository:
                     removed.append(p)
             except OSError:
                 pass
+        try:
+            from core import topology_history
+
+            topology_history.purge(sid)
+        except Exception:  # noqa: BLE001  归档清理失败不能拖垮删会话
+            pass
         return removed
 
     def reassign_workspace(self, old_ws: str, new_ws: str = "default",

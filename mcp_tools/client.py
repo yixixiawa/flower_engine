@@ -47,6 +47,7 @@ DEFAULT_SERVERS: dict[str, str] = {
     "device-manual": str(PROJECT_ROOT / "mcp_tools" / "manual_server.py"),
     "data-report": str(PROJECT_ROOT / "mcp_tools" / "report_server.py"),
     "topology": str(PROJECT_ROOT / "mcp_tools" / "topology_server.py"),
+    "topology-analysis": str(PROJECT_ROOT / "mcp_tools" / "topology_analysis_server.py"),
     "vision": str(PROJECT_ROOT / "mcp_tools" / "vision_server.py"),
     "workflow": str(PROJECT_ROOT / "mcp_tools" / "workflow_server.py"),
 }

@@ -42,6 +42,10 @@ SERVER_TOOLS = {
                                   "analyze_topology_image", "capture_topology",
                                   "get_topology_snapshot"]),
     "workflow": ("workflow_server", ["run_patrol_workflow"]),
+    "topology-analysis": ("topology_analysis_server",
+                          ["validate_topology", "analyze_device_impact",
+                           "analyze_link_impact", "find_network_path",
+                           "analyze_redundancy", "compare_topology_snapshots"]),
 }
 
 
@@ -122,13 +126,13 @@ def test_server_registers_expected_tools(server):
     assert sorted(t.name for t in tools) == sorted(expected)
 
 
-def test_total_tool_count_is_27():
+def test_total_tool_count_is_33():
     """总数回归：新增/删除工具时同步更新本断言与文档。"""
     total = 0
     for module_name, _ in SERVER_TOOLS.values():
         mod = importlib.import_module(f"mcp_tools.{module_name}")
         total += len(asyncio.run(mod.mcp.list_tools()))
-    assert total == 27, f"工具总数变为 {total}，请同步 docs/mcp_tools.md 与本断言"
+    assert total == 33, f"工具总数变为 {total}，请同步 docs/mcp_tools.md 与本断言"
 
 
 def test_no_duplicate_tool_names_across_servers():

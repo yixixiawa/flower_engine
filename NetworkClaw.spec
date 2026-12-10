@@ -61,6 +61,7 @@ hiddenimports = [
     "mcp_tools.topology_server",
     "mcp_tools.vision_server",
     "mcp_tools.workflow_server",
+    "mcp_tools.topology_analysis_server",
     "mcp_tools.internet",
     "mcp_tools.search_client",
     "mcp_tools.client",
@@ -90,6 +91,12 @@ hiddenimports = [
     "mcp_tools.tools.recent_audit",
     "mcp_tools.tools.recent_device_history",
     "mcp_tools.tools.run_patrol_workflow",
+    "mcp_tools.tools.validate_topology",
+    "mcp_tools.tools.analyze_device_impact",
+    "mcp_tools.tools.analyze_link_impact",
+    "mcp_tools.tools.find_network_path",
+    "mcp_tools.tools.analyze_redundancy",
+    "mcp_tools.tools.compare_topology_snapshots",
     "mcp_tools.tools.search_knowledge",
     "mcp_tools.tools.topology_mermaid",
     "mcp_tools.tools.topology_summary",
@@ -122,6 +129,13 @@ hiddenimports = [
     "core.workflow_actions",      # Phase 9 巡检动作（MCP 子进程内函数内 import）
     "core.workflow_patrol",       # Phase 9 只读巡检流程
     "core.workflow_report",       # Phase 9 巡检报告
+    "core.topology_facts",        # Phase 10 拓扑事实层（归属校验+出处）
+    "core.topology_graph",        # Phase 10 拓扑图模型
+    "core.topology_validate",     # Phase 10 拓扑数据校验
+    "core.topology_impact",       # Phase 10 故障影响分析
+    "core.topology_history",      # Phase 10 快照归档（变更比较基线）
+    "core.topology_change",       # Phase 10 变更比较
+    "core.topology_redundancy",   # Phase 10 冗余与单点分析
     "gui.workspace_dialog",       # Phase 7 工作区管理对话框（主窗口顶层 import，显式列出防漏）
     # knowledge 包在 device_manual.skeleton() 里是函数内 try/except 导入，
     # 静态分析看不到；同时 knowledge/ 整体已作为 datas 打进包。
