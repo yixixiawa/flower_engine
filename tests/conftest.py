@@ -52,6 +52,16 @@ def _isolate_session_roots(tmp_path, monkeypatch):
         monkeypatch.setattr(cs, "ROOT", tmp_path / "config_snapshots")
     except Exception:
         pass
+    # 工作流报告与审批凭据同理（Phase 9）：巡检测试会生成报告、发放审批 token，
+    # 不隔离就会往开发者机器的 data/ 下堆积测试产物。
+    try:
+        from core import workflow_approval as wa
+        from core import workflow_report as wr
+
+        monkeypatch.setattr(wa, "ROOT", tmp_path / "workflow_approvals")
+        monkeypatch.setattr(wr, "ROOT", tmp_path / "workflow_reports")
+    except Exception:
+        pass
     yield
     # 收尾：清掉进程内钉住的会话与指针缓存，避免污染同进程内的后续测试
     ss._pinned = None

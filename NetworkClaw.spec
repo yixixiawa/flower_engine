@@ -60,6 +60,7 @@ hiddenimports = [
     "mcp_tools.report_server",
     "mcp_tools.topology_server",
     "mcp_tools.vision_server",
+    "mcp_tools.workflow_server",
     "mcp_tools.internet",
     "mcp_tools.search_client",
     "mcp_tools.client",
@@ -88,6 +89,7 @@ hiddenimports = [
     "mcp_tools.tools.read_device_manual",
     "mcp_tools.tools.recent_audit",
     "mcp_tools.tools.recent_device_history",
+    "mcp_tools.tools.run_patrol_workflow",
     "mcp_tools.tools.search_knowledge",
     "mcp_tools.tools.topology_mermaid",
     "mcp_tools.tools.topology_summary",
@@ -113,6 +115,13 @@ hiddenimports = [
     "core.config_collect",        # Phase 8 配置采集
     "core.config_diff",           # Phase 8 Diff 引擎
     "core.config_audit",          # Phase 8 配置安全审计
+    "core.workflow_types",        # Phase 9 工作流数据模型/状态机
+    "core.workflow_risk",         # Phase 9 风险分级与放行裁决
+    "core.workflow_approval",     # Phase 9 一次性审批凭据（跨进程）
+    "core.workflow_engine",       # Phase 9 执行引擎
+    "core.workflow_actions",      # Phase 9 巡检动作（MCP 子进程内函数内 import）
+    "core.workflow_patrol",       # Phase 9 只读巡检流程
+    "core.workflow_report",       # Phase 9 巡检报告
     "gui.workspace_dialog",       # Phase 7 工作区管理对话框（主窗口顶层 import，显式列出防漏）
     # knowledge 包在 device_manual.skeleton() 里是函数内 try/except 导入，
     # 静态分析看不到；同时 knowledge/ 整体已作为 datas 打进包。

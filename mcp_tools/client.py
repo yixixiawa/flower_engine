@@ -48,6 +48,7 @@ DEFAULT_SERVERS: dict[str, str] = {
     "data-report": str(PROJECT_ROOT / "mcp_tools" / "report_server.py"),
     "topology": str(PROJECT_ROOT / "mcp_tools" / "topology_server.py"),
     "vision": str(PROJECT_ROOT / "mcp_tools" / "vision_server.py"),
+    "workflow": str(PROJECT_ROOT / "mcp_tools" / "workflow_server.py"),
 }
 # 可选服务端：联网搜索（依赖 npx + open-websearch，按需接入）
 SEARCH_SERVER: dict[str, str] = {

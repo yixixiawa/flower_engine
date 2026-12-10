@@ -44,6 +44,10 @@ data/topology_discovered.json
 # 网络设备配置快照（Phase 8）：含设备真实配置与口令密文，属于运行期审计数据，
 # 只留在本机，绝不入库（重新采集即可重建）
 data/config_snapshots/
+# 工作流巡检报告与审批凭据（Phase 9）：报告含设备名/配置差异摘要与风险证据，
+# 审批凭据是运行期一次性文件。都属于本机运行数据，不入库。
+data/workflow_reports/
+data/workflow_approvals/
 # 剪贴板粘贴的图片（输入框粘贴截图时由 core/paste_store.py 落盘，运行时产物）
 data/pasted_images/
 # tools 下的临时诊断脚本（与根目录 /_*.py 同性质）
