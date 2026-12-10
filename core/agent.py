@@ -389,6 +389,7 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
                     on_answer: Callable[[str], None] | None = None,
                     system_prompt: str | None = None,
                     on_step: Callable[[dict], None] | None = None,
+                    on_tool_start: Callable[[dict], None] | None = None,
                     session: str = "",
                     mode: str = "",
                     on_confirmation: Callable[[dict], Awaitable[str | None]] | None = None,
@@ -418,6 +419,9 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
         system_prompt: 覆盖默认系统提示词（PLAN 模式 / 跑批量实验时用专用提示词）
         on_step: 每执行完一个工具回调一次，参数是
             {"round","tool","args","output"}——批量实验靠它把命令与回显写进运行日志
+        on_tool_start: 每个工具**开始执行前**回调一次，参数是
+            {"round","tool","args"}。GUI Phase 6 用它发 tool_started 事件，
+            让界面上能看到「正在调用哪个工具」，而不是只在日志里留痕。
     """
     # 【冻结身份】Phase 3：context 一旦传入，本轮会话身份只认它。session 参数
     # 是旧调用路径的兼容入口；有 context 时一律以 context 为准，后续所有会话
@@ -556,6 +560,12 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
                 print(f"  → {name} 参数解析失败")
             else:
                 print(f"  → {name} {json.dumps(args, ensure_ascii=False)}")
+                if on_tool_start is not None:
+                    # 工具开始事件：GUI 用它显示「正在调用 X」，失败不影响工具本身
+                    try:
+                        on_tool_start({"round": round_no, "tool": name, "args": args})
+                    except Exception:
+                        pass
                 output = await _call_tool(name, args)
                 pending = _confirmation_request(output)
                 if pending and on_confirmation is not None:

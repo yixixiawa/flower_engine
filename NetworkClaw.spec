@@ -106,6 +106,7 @@ hiddenimports = [
     "core.model_policy",          # Phase 5 路由策略：请求启动时函数内读取
     "core.model_capability",      # Phase 5 能力画像：Router 动态构造
     "core.model_router",          # Phase 5 统一路由入口（GUI/Agent 多处函数内 import）
+    "core.event_identity",        # Phase 6 事件身份/状态机（Worker 与 GUI 共同依赖）
     # knowledge 包在 device_manual.skeleton() 里是函数内 try/except 导入，
     # 静态分析看不到；同时 knowledge/ 整体已作为 datas 打进包。
     "knowledge.device_profiles",

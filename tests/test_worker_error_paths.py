@@ -1,12 +1,12 @@
-"""AgentWorker._ask 异常路径：确保发送按钮在任何异常下都能复位。
+"""AgentWorker._ask 异常路径：确保请求在任何异常下都能收口。
 
 这些路径以前在 try/finally 之外：
 - get_provider 抛 KeyError（配置文件删了该模型）；
 - 视觉桥接 describe_images 抛异常（视觉模型未就绪 / CancelledError）。
 
-异常被 _pump 捕获后 sig_busy(False) 永不发出 → 发送按钮永久禁用、空气泡
-永久停在「生成中…」。本测试用真实的 QThread 对象但不起线程，直接 await _ask，
-用信号记录断言收口逻辑。
+Phase 6 起「收口」的含义更严格：不只 busy 要复位，请求台账必须落到终态
+（completed / failed / cancelled），且每个事件都带 request_id。本测试用真实的
+QThread 对象但不起线程，直接 await _ask，从 sig_event 的事件流断言收口逻辑。
 """
 from __future__ import annotations
 
@@ -27,8 +27,32 @@ def _qt_app():
     yield app   # 保活，不 close
 
 
+def _collect(worker):
+    """收集事件流；返回 (events, summarize)——summarize 必须在 await 之后再调用。"""
+    from core.event_identity import EventType
+
+    events = []
+    worker.sig_event.connect(events.append)
+
+    def summarize():
+        def of(kind):
+            return [e for e in events if e.event_type == kind]
+
+        return {
+            "busy": [bool(e.payload.get("busy")) for e in of(EventType.BUSY_CHANGED)],
+            "errors": [str(e.payload.get("text", "")) for e in of(EventType.ERROR)],
+            "done": [e.payload.get("meta") or {} for e in of(EventType.ANSWER_DONE)],
+            "finished": [e.payload.get("state") for e in of(EventType.REQUEST_FINISHED)],
+            "cancelled": of(EventType.CANCELLED),
+            "request_ids": {e.scope.request_id
+                            for e in of(EventType.REQUEST_FINISHED)},
+        }
+
+    return events, summarize
+
+
 def _make_worker(monkeypatch, *, provider_error=False, vision_error=False):
-    """构造一个不起线程的 AgentWorker，记录 busy/error/log 信号。"""
+    """构造一个不起线程的 AgentWorker。"""
     import gui.worker as wm
 
     monkeypatch.setattr(wm, "active_name", lambda: "fake-provider")
@@ -44,15 +68,11 @@ def _make_worker(monkeypatch, *, provider_error=False, vision_error=False):
                         if vision_error else "桥接结论")
 
     worker = wm.AgentWorker()
-    busy: list[bool] = []
-    errors: list[str] = []
-    worker.sig_busy.connect(lambda v: busy.append(v))
-    worker.sig_error.connect(lambda t: errors.append(t))
     if vision_error:
         async def _no_vision():
             return None
         worker._ensure_vision = _no_vision
-    return worker, busy, errors
+    return worker
 
 
 class _FakeProvider:
@@ -64,34 +84,45 @@ class _FakeProvider:
 
 @pytest.mark.anyio
 async def test_get_provider_error_releases_busy(monkeypatch, _qt_app):
-    """提供方失效时：sig_busy 先 True 后必须 False（否则发送按钮永久禁用）。"""
-    worker, busy, errors = _make_worker(monkeypatch, provider_error=True)
+    """提供方失效：busy 先 True 后 False，请求落到 failed 终态，错误带身份。"""
+    worker = _make_worker(monkeypatch, provider_error=True)
+    events, summarize = _collect(worker)
     await worker._ask({"text": "你好", "sid": "s1", "provider": "已删除的模型"})
-    assert busy == [True, False], f"异常路径未收口：busy={busy}"
-    assert errors and "提供方已被删除" in errors[0]
+    seen = summarize()
+
+    assert seen["busy"] == [True, False], f"异常路径未收口：busy={seen['busy']}"
+    assert seen["errors"] and "提供方已被删除" in seen["errors"][0]
+    assert seen["finished"] == ["failed"]
+    assert seen["request_ids"], "request_finished 必须带 request_id"
+    assert all(e.scope.session_id == "s1" for e in events if e.scope.is_request)
 
 
 @pytest.mark.anyio
 async def test_vision_bridge_error_releases_busy(monkeypatch, _qt_app):
-    """视觉桥接抛异常时：finally 必须执行，sig_busy(False) 不可缺席。"""
-    worker, busy, errors = _make_worker(monkeypatch, vision_error=True)
+    """视觉桥接抛异常：finally 必须执行，busy(False) 不可缺席。"""
+    worker = _make_worker(monkeypatch, vision_error=True)
+    _events, summarize = _collect(worker)
     await worker._ask({"text": "看图", "sid": "s1", "images": ["/tmp/x.png"]})
-    assert busy == [True, False], f"视觉桥接异常未收口：busy={busy}"
-    assert errors and "识图模型未就绪" in errors[0]
+    seen = summarize()
+
+    assert seen["busy"] == [True, False], f"视觉桥接异常未收口：busy={seen['busy']}"
+    assert seen["errors"] and "识图模型未就绪" in seen["errors"][0]
+    assert seen["finished"] == ["failed"]
 
 
 @pytest.mark.anyio
 async def test_answer_done_still_emitted_on_success(monkeypatch, _qt_app):
-    """正常路径不受影响：sig_busy 收口 + sig_answer_done 仍发出。"""
-    worker, busy, errors = _make_worker(monkeypatch)
+    """正常路径：answer_done 带 meta，请求落到 completed。"""
+    worker = _make_worker(monkeypatch)
     monkeypatch.setattr("core.conversation_service.ConversationService.run",
                         lambda self, *a, **k: _fake_run())
-    done: list[dict] = []
-    worker.sig_answer_done.connect(lambda a, m: done.append(m))
+    _events, summarize = _collect(worker)
     await worker._ask({"text": "你好", "sid": "s1"})
+    seen = summarize()
 
-    assert busy == [True, False]
-    assert done and done[0]["sid"] == "s1"
+    assert seen["busy"] == [True, False]
+    assert seen["done"] and seen["done"][0]["sid"] == "s1"
+    assert seen["finished"] == ["completed"]
 
 
 async def _fake_run():
@@ -103,7 +134,7 @@ async def _fake_run():
 
 @pytest.mark.anyio
 async def test_session_drift_does_not_pollute_history(monkeypatch, _qt_app):
-    """会话漂移中止：不写模型 history、不发 sig_answer_done（= 不存盘）。"""
+    """会话漂移中止：不写 history、不发 answer_done，状态记 cancelled。"""
     import gui.worker as wm
     from core import session_skills as ss
 
@@ -117,16 +148,36 @@ async def test_session_drift_does_not_pollute_history(monkeypatch, _qt_app):
     monkeypatch.setattr("core.conversation_service.ConversationService.run", _drift)
 
     worker = wm.AgentWorker()
-    busy: list[bool] = []
-    done: list[dict] = []
-    logs: list[str] = []
-    worker.sig_busy.connect(lambda v: busy.append(v))
-    worker.sig_answer_done.connect(lambda a, m: done.append(m))
-    worker.sig_log.connect(lambda t: logs.append(t))
+    _events, summarize = _collect(worker)
 
     await worker._ask({"text": "查版本", "sid": "旧会话", "provider": "fake"})
+    seen = summarize()
 
-    assert done == [], "中止文本绝不能作为正常回答发出（会被存盘）"
+    assert seen["done"] == [], "中止文本绝不能作为正常回答发出（会被存盘）"
     assert worker._history == [], "中止文本绝不能注入模型 history"
-    assert busy == [True, False]
-    assert any("会话" in t for t in logs)
+    assert seen["busy"] == [True, False]
+    assert seen["finished"] == ["cancelled"]
+    assert seen["cancelled"], "漂移中止也要发 cancelled 事件（GUI 用它收尾气泡）"
+
+
+@pytest.mark.anyio
+async def test_cancel_request_is_idempotent(monkeypatch, _qt_app):
+    """重复取消同一 request_id 不抛异常，且请求落到 cancelled（P6 测试 8）。"""
+    worker = _make_worker(monkeypatch)
+    _events, summarize = _collect(worker)
+
+    async def _blocked(self, *a, **k):
+        # 模拟「取消发生在模型调用之前」：_ask 进入时取消标志已置位。
+        from core.agent import RequestCancelled
+
+        raise RequestCancelled("用户取消")
+
+    monkeypatch.setattr("core.conversation_service.ConversationService.run", _blocked)
+    await worker._ask({"text": "你好", "sid": "s1"})
+    seen = summarize()
+    rid = next(iter(seen["request_ids"]), "")
+
+    worker.cancel_request(rid)
+    worker.cancel_request(rid)     # 幂等：第二次不应抛
+    worker.cancel_request("")      # 空 id 也不应抛
+    assert seen["finished"] == ["cancelled"]

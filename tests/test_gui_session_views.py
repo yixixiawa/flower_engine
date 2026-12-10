@@ -139,21 +139,30 @@ def test_ensure_session_invalidates_views(window):
 # ---------------------------------------------------------------- 空态文案
 
 def test_empty_probe_report_shows_session_guidance(window):
+    from core.event_identity import EventScope, EventType, GuiEvent
+
     window._switch_session("A")
-    window._on_devices({"ok": True, "devices": [], "session": "A", "error": ""}, 0)
+    window._on_devices(GuiEvent.make(
+        EventType.DEVICES,
+        {"ok": True, "devices": [], "session": "A", "error": "", "gen": 0},
+        EventScope.for_session("A")))
 
     assert "本会话还没有设备记录" in window.device_summary.text()
     assert window.device_table.rowCount() == 0
 
 
 def test_topology_model_with_filtered_nodes_shows_note(window):
+    from core.event_identity import EventScope, EventType, GuiEvent
+
     window._switch_session("A")
-    window._on_topology_model({
-        "ok": True, "nodes": [{"key": "10.0.0.1:2001", "name": "SW1",
-                               "model": "S5700", "kind": "switch",
-                               "host": "10.0.0.1", "port": 2001}],
-        "edges": [], "generated": "t", "error": "", "filtered": 5,
-    })
+    window._on_topology_model(GuiEvent.make(
+        EventType.TOPOLOGY_MODEL,
+        {"model": {
+            "ok": True, "nodes": [{"key": "10.0.0.1:2001", "name": "SW1",
+                                   "model": "S5700", "kind": "switch",
+                                   "host": "10.0.0.1", "port": 2001}],
+            "edges": [], "generated": "t", "error": "", "filtered": 5}},
+        EventScope.for_session("A")))
 
     assert "已按会话过滤掉 5 台" in window.topo_status.text()
     assert len(window.topo_canvas._nodes) == 1

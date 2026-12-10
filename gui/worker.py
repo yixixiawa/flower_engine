@@ -21,8 +21,15 @@
     shutdown     退出（关闭 MCP 连接、回收自己拉起的本地服务）
 
 流式输出的两种通道（缺一不可）：
-    1. 模型 token 走 on_think / on_answer 回调 → sig_think / sig_answer（打字机效果）
+    1. 模型 token 走 on_think / on_answer 回调 → sig_event 的 token_update
+       事件（带 request_id，GUI 按身份决定是否画到当前对话区）
     2. 其余 print（检索过程、工具调用、警告）走 GUI 的 stdout 重定向 → 运行日志页签
+
+事件身份（Phase 6）：
+    所有状态类事件都是 GuiEvent 信封（见 core.event_identity），带
+    request_id / session_id / workspace_id。Worker 侧维护一份请求台账
+    （RequestRegistry），请求收口后再发的事件一律被丢弃——UI 不会被跑完的
+    旧请求改写。
 """
 from __future__ import annotations
 
@@ -30,14 +37,22 @@ import asyncio
 import contextlib
 import os
 import queue
+import threading
 import time
 import traceback
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
 from core.agent import RequestCancelled, SessionDrifted, run_agent
 from core.conversation_service import ConversationService
+from core.event_identity import (
+    EventScope,
+    EventType,
+    GuiEvent,
+    RequestRegistry,
+    RequestState,
+)
 from core.llama_start import find_mmproj, is_server_running, mmproj_hint
 from core.llm_client import ChatResult, ProviderError, set_stats_hook
 from core.model_policy import load_policy
@@ -98,24 +113,11 @@ def provider_summary() -> list[dict]:
 class AgentWorker(QThread):
     """常驻后台线程（GUI 只通过信号与它交互）"""
 
+    # Phase 6：状态类事件统一走 sig_event（GuiEvent 信封，带身份）。
+    # sig_log / sig_state 仍是纯文本通道（运行日志、状态栏），不参与请求路由。
     sig_log = pyqtSignal(str)                 # 运行日志（含被重定向的 print）
     sig_state = pyqtSignal(str)               # 状态栏文字
-    sig_ready = pyqtSignal(dict)              # 初始化完成（工具清单/提供方/服务状态）
-    sig_think = pyqtSignal(str, str)          # (sid, 思考片段)
-    sig_answer = pyqtSignal(str, str)         # (sid, 回答片段)
-    sig_output_begin = pyqtSignal(str, str)   # (sid, "think" | "answer")
-    sig_answer_done = pyqtSignal(str, dict)   # 最终回答 + 元信息
-    sig_stats = pyqtSignal(dict)              # 一次生成的 token 统计
-    sig_error = pyqtSignal(str)
-    sig_confirmation_required = pyqtSignal(dict)
-    sig_busy = pyqtSignal(bool)
-    sig_result = pyqtSignal(str, str)         # (命令名, 文本结果) → 控制台
-    sig_services = pyqtSignal(dict)           # 服务状态快照
-    sig_providers = pyqtSignal(list)          # 提供方列表
-    sig_topology = pyqtSignal(str)            # 自动拓扑巡检结果（显示为对话气泡）
-    sig_devices = pyqtSignal(object, int)     # {"ok","devices","error"} + generation
-    sig_topology_model = pyqtSignal(object)   # 拓扑图数据 {ok,nodes,edges,error}
-    sig_compliance = pyqtSignal(object)       # 等保扫描报告 {results,errors,generated}
+    sig_event = pyqtSignal(object)            # GuiEvent：统一事件信封
 
     def __init__(self, options: dict | None = None, parent=None):
         super().__init__(parent)
@@ -130,7 +132,13 @@ class AgentWorker(QThread):
         self._commands = CommandDispatcher(None, self._services)
         self._history: list[dict] = []
         self._last_answer = ""
-        self._stats_total = {"output_tokens": 0, "think": 0, "answer": 0}
+        # 【P6-05】token 统计按 request_id 分开记：旧请求的迟到统计不会写进
+        # 新请求的累计值，界面也不会显示别人的数字。
+        self._stats_by_request: dict[str, dict] = {}
+        # 【P6-01】请求台账：Worker 线程写，GUI 线程只读判断事件是否仍有效。
+        self._events = RequestRegistry()
+        self._scope: EventScope | None = None      # 当前正在跑的请求作用域
+        self._scope_lock = threading.RLock()
         self.booted = False
         self._stop_requested = False
         self._confirmation_waiters: dict[str, asyncio.Future] = {}
@@ -141,11 +149,50 @@ class AgentWorker(QThread):
             self._emit_stream, interval=0.05,
             loop_fn=lambda: self._loop)
 
+    # ------------------------------------------------------------ 事件通道
+    def _emit(self, event_type: str, payload: dict | None = None,
+              scope: EventScope | None = None, *, allow_terminal: bool = False) -> None:
+        """发出一个带身份的事件。
+
+        ``allow_terminal``：只有 request_finished / cancelled 这类「终态事件」才允许
+        在请求已收口后继续发；其余事件一旦发现请求已到终态就丢弃，避免迟到的
+        token / stats 覆盖新请求的状态。
+        """
+        sc = scope or self._scope or EventScope.app()
+        if sc.is_request:
+            if not allow_terminal and self._events.is_terminal(sc.request_id):
+                return
+            self._events.note_event(sc.request_id)
+        self.sig_event.emit(GuiEvent.make(event_type, payload, sc))
+
+    def _session_scope(self, sid: str) -> EventScope:
+        """会话级事件作用域（设备/拓扑/巡检结果用）。"""
+        sid = str(sid or "")
+        if not sid:
+            return EventScope.app()
+        try:
+            from core.device_registry import workspace_for_session
+
+            ws = workspace_for_session(sid)
+        except Exception:  # noqa: BLE001  台账不可用不该阻断界面
+            ws = ""
+        return EventScope.for_session(sid, ws)
+
+    @property
+    def events(self) -> RequestRegistry:
+        """只读用途：GUI / 测试可查请求台账。"""
+        return self._events
+
     def _emit_stream(self, sid: str, think: str, answer: str) -> None:
+        scope = self._scope
+        if scope is None or scope.session_id != sid:
+            # 节流缓冲里的旧会话片段：仍带它自己的身份发出去，由 GUI 决定是否展示，
+            # 绝不借用「当前请求」的身份（否则旧片段会被当成本轮输出）。
+            scope = EventScope.for_session(sid)
         if think:
-            self.sig_think.emit(sid, think)
+            self._emit(EventType.TOKEN_UPDATE, {"channel": "think", "text": think}, scope)
         if answer:
-            self.sig_answer.emit(sid, answer)
+            self._emit(EventType.TOKEN_UPDATE, {"channel": "answer", "text": answer}, scope)
 
     # ------------------------------------------------------------ 对外接口
     def submit(self, kind: str, **payload) -> None:
@@ -213,7 +260,9 @@ class AgentWorker(QThread):
         try:
             asyncio.run(self._main())
         except Exception as e:  # 线程级异常：报给界面，不要静默死掉
-            self.sig_error.emit(f"后台线程异常退出：{type(e).__name__}: {e}")
+            self._emit(EventType.ERROR,
+                       {"text": f"后台线程异常退出：{type(e).__name__}: {e}",
+                        "fatal": True})
             self.sig_log.emit(traceback.format_exc())
         finally:
             set_stats_hook(None)
@@ -230,7 +279,8 @@ class AgentWorker(QThread):
             if not self._stop_requested:
                 await self._boot()
         except Exception as e:
-            self.sig_error.emit(f"初始化失败：{type(e).__name__}: {e}")
+            self._emit(EventType.ERROR,
+                       {"text": f"初始化失败：{type(e).__name__}: {e}", "fatal": True})
             self.sig_log.emit(traceback.format_exc())
             self.sig_state.emit("初始化失败（仍可尝试提问）")
             self.booted = True
@@ -260,7 +310,9 @@ class AgentWorker(QThread):
                 try:
                     await self._handle(job)
                 except Exception as e:
-                    self.sig_error.emit(f"{type(e).__name__}: {e}")
+                    # 无请求作用域的兜底异常：算应用级错误，不冒充某个会话的失败。
+                    self._emit(EventType.ERROR,
+                               {"text": f"{type(e).__name__}: {e}", "fatal": False})
                     self.sig_log.emit(traceback.format_exc())
 
     async def _handle(self, job: Job) -> None:
@@ -285,7 +337,11 @@ class AgentWorker(QThread):
                                     session=str(job.payload.get("sid") or ""))
         elif job.kind == "reload_providers":
             load_providers(refresh=True)
-            self.sig_providers.emit(provider_summary())
+            self._emit(EventType.PROVIDERS, {"providers": provider_summary()})
+        elif job.kind == "services":
+            # 侧边栏 10s 轮询：早期版本没有这个分支，每次轮询都落到「未知任务」，
+            # 服务状态只能靠别的动作顺带刷新（界面长期显示过期状态）。
+            await self._emit_services()
         elif job.kind == "restore_history":
             # 切换/启动恢复会话：把该会话的记录回灌成模型上下文，
             # 否则界面有气泡、模型却「失忆」（切换后追问接不上）
@@ -316,7 +372,7 @@ class AgentWorker(QThread):
             with contextlib.suppress(KeyError):
                 set_active(self.options["provider"])
         self.sig_log.emit(describe_table(active=active_name()))
-        self.sig_providers.emit(provider_summary())
+        self._emit(EventType.PROVIDERS, {"providers": provider_summary()})
 
         self.sig_state.emit("检查知识库索引…")
         try:
@@ -341,7 +397,7 @@ class AgentWorker(QThread):
         self.sig_log.emit(self._hub.describe_tools())
 
         self.booted = True
-        self.sig_ready.emit({
+        self._emit(EventType.READY, {
             "tools": [{"name": t["name"], "server": t["server"],
                        "description": t["description"],
                        "params": list((t["input_schema"].get("properties") or {}).keys())}
@@ -377,7 +433,7 @@ class AgentWorker(QThread):
         return snap
 
     async def _emit_services(self) -> None:
-        self.sig_services.emit(await self._services_snapshot())
+        self._emit(EventType.SERVICES, {"services": await self._services_snapshot()})
 
     # ------------------------------------------------------------ 流式回调
     def _on_think(self, sid: str, piece: str) -> None:
@@ -386,19 +442,36 @@ class AgentWorker(QThread):
     def _on_answer(self, sid: str, piece: str) -> None:
         self._stream.push(sid, "answer", piece)
 
+    def _stats_bucket(self, request_id: str) -> dict:
+        bucket = self._stats_by_request.get(request_id)
+        if bucket is None:
+            bucket = {"output_tokens": 0, "think": 0, "answer": 0}
+            self._stats_by_request[request_id] = bucket
+        return bucket
+
     def _on_stats(self, result: ChatResult) -> None:
-        self._stats_total["output_tokens"] += result.output_tokens
-        self._stats_total["think"] += result.think_chunks
-        self._stats_total["answer"] += result.answer_chunks
-        self.sig_stats.emit({
+        """token 统计：按 request_id 归档，不写全局累计值（P6-05）。
+
+        统计钩子是进程级的，回调里拿不到 request_id；当前请求的作用域在
+        ``self._scope``（Worker 串行执行，一个时刻只有一个请求在跑）。
+        没有请求在跑时（例如启动期探测）归到应用级，不污染任何会话的数字。
+        """
+        scope = self._scope
+        rid = scope.request_id if scope is not None and scope.is_request else ""
+        bucket = self._stats_bucket(rid)
+        bucket["output_tokens"] += result.output_tokens
+        bucket["think"] += result.think_chunks
+        bucket["answer"] += result.answer_chunks
+        payload = {
             "tag": result.tag,
             "output_tokens": result.output_tokens,
             "think": result.think_chunks,
             "answer": result.answer_chunks,
             "total_tokens": result.total_tokens,
             "server_side": bool(result.usage),
-            "cumulative": dict(self._stats_total),
-        })
+            "cumulative": dict(bucket),
+        }
+        self._emit(EventType.STATS, payload, scope if rid else EventScope.app())
 
     # ------------------------------------------------------------ 提问
     async def _ask(self, p: dict) -> None:
@@ -407,7 +480,6 @@ class AgentWorker(QThread):
         if not text and not images:
             return
 
-        self.sig_busy.emit(True)
         started = time.time()
         # 【任务上下文快照（传值冻结）】本轮任务从启动到结束只认这份快照：
         # 用户中途切模式 / 换提供方 / 切会话，改动的都是 GUI 侧状态，影响不到
@@ -429,18 +501,46 @@ class AgentWorker(QThread):
         # 【Phase 5 / P5-02】策略快照在请求启动时读一次并冻结：
         # 运行期间 GUI 改路由模式/云端许可，只影响下一轮，不影响本轮。
         policy_snapshot = load_policy()
-        request_ctx: RequestContext | None = None
+
+        # 【P6-01】先建身份、再生事件：即便 get_provider 立刻失败，错误事件
+        # 也带着 request_id / session_id / workspace_id，GUI 能判断它属于哪个
+        # 会话、是不是当前界面的请求。路由结论稍后用 dataclasses.replace 补进去，
+        # request_id / context_version 保持不变（同一请求不能换身份）。
+        request_ctx = RequestContext.create(
+            session=sid, workspace_id=str(p.get("workspace_id") or "") or None)
+        scope = EventScope.from_context(request_ctx)
+        self._events.register(scope)
+        self._scope = scope
         route_snapshot = None
-        self.sig_output_begin.emit(sid, "answer")
+        final_state = RequestState.FAILED     # 默认：没走到 answer_done 就算失败
+        error_text = ""
+        cancel_text = ""
+
+        # 运行日志按会话归档：run_log 的会话是进程级指针，GUI 一切会话就会漂。
+        # 本轮开始时钉住自己的 sid（Worker 串行执行，不会互相踩）。
+        with contextlib.suppress(Exception):
+            from core import run_log
+
+            run_log.set_session(sid)
+
+        self._emit(EventType.REQUEST_STARTED,
+                   {"question": text, "mode": mode, "provider": pname,
+                    "images": len(images)}, scope)
+        self._emit(EventType.BUSY_CHANGED, {"busy": True}, scope)
+        self._emit(EventType.ANSWER_STARTED, {"kind": "answer"}, scope)
+        if self._events.transition(scope.request_id, RequestState.RUNNING) is False:
+            # 台账里已经收口（极端情况：同 request_id 被复用）→ 不发后续事件
+            self.sig_log.emit(f"[事件] 请求 {scope.request_id[:8]} 已收口，忽略本轮")
+            return
+
         # 【单一 try/finally 收口】从 get_provider 到视觉桥接到模型调用全部纳入保护。
-        # 旧代码里 get_provider / 视觉桥接在 try 之外：一旦它们抛异常（提供方被删、
-        # 视觉模型未就绪、退出时 CancelledError），finally 不执行 → sig_busy(False)
-        # 永不发出 → 发送按钮永久禁用，用户只能重启程序。
+        # 任何一条路径（成功/取消/提供方错误/异常）都必须落到 finally：
+        # 请求台账收口 + busy_changed(False) + 状态栏复位，少一步界面就永久卡住。
         try:
             try:
                 prov = get_provider(pname)
             except KeyError as e:
-                self.sig_error.emit(str(e.args[0] if e.args else e))
+                error_text = str(e.args[0] if e.args else e)
                 return
 
             # 冻结路由决策：此时用户切模式/换模型已经影响不到本轮。
@@ -452,17 +552,16 @@ class AgentWorker(QThread):
                     cloud_allowed=p.get("cloud_allowed"),
                 )
             except RouteError as e:
-                self.sig_error.emit(str(e))
+                error_text = str(e)
                 return
             route_snapshot = decision.snapshot()
-            request_ctx = RequestContext.create(
-                session=sid,
-                workspace_id=str(p.get("workspace_id") or "") or None,
-                route=route_snapshot,
-            )
+            request_ctx = replace(request_ctx, route=route_snapshot)
+            scope = EventScope.from_context(request_ctx)
+            self._scope = scope
 
             # 不看图的提供方 + 有图片 → 先本地识图，把结论以文字形式注入（多模态桥接）
             if images and not prov.supports_vision:
+                self._emit(EventType.PROGRESS, {"text": "本地视觉模型识读拓扑图…"}, scope)
                 self.sig_state.emit("本地视觉模型识读拓扑图…")
                 await self._ensure_vision()
                 bridge = await asyncio.to_thread(
@@ -476,55 +575,95 @@ class AgentWorker(QThread):
                     images = []
 
             if ctx["parallel"]:
-                answer, meta = await self._run_parallel(sid, text, images, p, show_thinking)
+                answer, meta = await self._run_parallel(sid, text, images, p,
+                                                        show_thinking)
             else:
                 answer, meta = await self._run_single(
                     sid, text, images, p, mode, pname, show_thinking,
                     max_rounds=ctx["max_rounds"], context=request_ctx,
-                    route_snapshot=route_snapshot)
+                    route_snapshot=route_snapshot, scope=scope)
+
+            meta = {**meta, "elapsed": round(time.time() - started, 1),
+                    "mode": mode, "sid": sid, "question": text,
+                    "request_id": request_ctx.request_id,
+                    "context_version": request_ctx.context_version,
+                    "workspace_id": request_ctx.workspace_id,
+                    "route": (route_snapshot.as_dict()
+                              if route_snapshot is not None else None)}
+            self._last_answer = answer
+            self._emit(EventType.ANSWER_DONE, {"answer": answer, "meta": meta}, scope)
+            final_state = RequestState.COMPLETED
         except RequestCancelled as e:
             # 显式取消：与「会话切换」分开记录，仍不写 history / 不发 answer_done。
+            cancel_text = str(e)
+            final_state = RequestState.CANCELLED
             self.sig_log.emit(f"[取消] {e}")
-            return
         except ProviderError as e:
-            self.sig_error.emit(str(e))
+            error_text = str(e)
+            final_state = RequestState.FAILED
             self.sig_log.emit("（本次不计入会话记录，可换提供方或检查密钥/网络后重试）")
-            return
         except SessionDrifted as e:
             # 用户手动切会话导致的中止：不是故障，不当异常堆栈刷屏。
-            # 关键：不写 history、不发 sig_answer_done —— 两处都会把中止文本
+            # 关键：不写 history、不发 answer_done —— 两者都会把中止文本
             # 当成该会话的正常回答存盘/注入模型上下文。
+            cancel_text = str(e)
+            final_state = RequestState.CANCELLED
             self.sig_log.emit(f"[会话] {e}")
-            return
         except Exception as e:
-            self.sig_error.emit(f"{type(e).__name__}: {e}")
+            error_text = f"{type(e).__name__}: {e}"
+            final_state = RequestState.FAILED
             self.sig_log.emit(traceback.format_exc())
-            return
         finally:
-            # 所有路径（成功/取消/ProviderError/其它异常/CancelledError）都收口：
-            # 冲刷节流缓冲、复位发送按钮、恢复状态栏、释放本请求的取消条目。
+            # 先冲刷节流缓冲（此时请求还是 RUNNING，片段不会被终态判断丢掉），
+            # 再收口台账、发终态事件。
             self._stream.flush(sid)
-            self.sig_busy.emit(False)
+            self._events.finish(scope.request_id, final_state)
+            if final_state is RequestState.FAILED and error_text:
+                self._emit(EventType.ERROR,
+                           {"text": error_text, "fatal": False}, scope,
+                           allow_terminal=True)
+            if final_state is RequestState.CANCELLED:
+                self._emit(EventType.CANCELLED,
+                           {"reason": cancel_text or "已取消"}, scope,
+                           allow_terminal=True)
+            self._emit(EventType.REQUEST_FINISHED, {
+                "state": final_state.value,
+                "elapsed": round(time.time() - started, 1),
+                "error": error_text,
+                "reason": cancel_text,
+            }, scope, allow_terminal=True)
+            # busy 归属：载荷里带 request_id，GUI 只认自己那条请求的复位信号。
+            self._emit(EventType.BUSY_CHANGED, {"busy": False}, scope,
+                       allow_terminal=True)
             self.sig_state.emit("就绪")
-            if request_ctx is not None:
-                request_ctx.release()
-
-        meta = {**meta, "elapsed": round(time.time() - started, 1),
-            "mode": mode, "sid": sid, "question": text,
-            "request_id": request_ctx.request_id,
-            "context_version": request_ctx.context_version,
-            "workspace_id": request_ctx.workspace_id,
-            "route": route_snapshot.as_dict() if route_snapshot is not None else None}
-        self._last_answer = answer
-        self.sig_answer_done.emit(answer, meta)
-        self.submit("services") if False else None
+            request_ctx.release()
+            if self._scope is not None and self._scope.request_id == scope.request_id:
+                self._scope = None
+            self._events.purge_finished(keep=64)
 
     async def _run_single(self, sid: str, text: str, images: list[str], p: dict, mode: str,
                           pname: str, show_thinking: bool,
                           max_rounds: int = 4,
                           context: RequestContext | None = None,
-                          route_snapshot=None) -> tuple[str, dict]:
+                          route_snapshot=None,
+                          scope: EventScope | None = None) -> tuple[str, dict]:
         service = ConversationService(self._hub)
+        tool_scope = scope or EventScope.for_session(sid)
+
+        def on_tool_start(info: dict) -> None:
+            self._emit(EventType.TOOL_STARTED, {
+                "round": info.get("round"),
+                "tool": info.get("tool"),
+                "args": info.get("args") or {},
+            }, tool_scope)
+
+        def on_tool_finished(info: dict) -> None:
+            self._emit(EventType.TOOL_FINISHED, {
+                "round": info.get("round"),
+                "tool": info.get("tool"),
+                "preview": str(info.get("output") or "")[:400],
+            }, tool_scope)
+
         result = await service.run(
             text, mode=mode, provider=pname, history=self._history,
             images=images, max_rounds=max_rounds,
@@ -532,6 +671,7 @@ class AgentWorker(QThread):
             route_snapshot=route_snapshot,
             on_think=lambda piece: self._on_think(sid, piece),
             on_answer=lambda piece: self._on_answer(sid, piece),
+            on_tool_start=on_tool_start, on_step=on_tool_finished,
             on_log=self.sig_log.emit, on_confirmation=self._request_confirmation)
         if result.meta.get("kind") in ("agent", "plan"):
             self._history += [{"role": "user", "content": text},
@@ -545,7 +685,8 @@ class AgentWorker(QThread):
             return None
         future = self._loop.create_future()
         self._confirmation_waiters[request_id] = future
-        self.sig_confirmation_required.emit(pending)
+        # 确认请求也带本轮身份：GUI 据此把弹窗归属到正确的会话/请求
+        self._emit(EventType.CONFIRMATION_REQUIRED, dict(pending), self._scope)
         try:
             return await future
         finally:
@@ -558,6 +699,7 @@ class AgentWorker(QThread):
             text, provider=p.get("provider") or "", images=images,
             parallel_providers=p.get("parallel_providers") or None,
             show_thinking=show_thinking, parallel=True,
+            session=sid,
             on_think=lambda piece: self._on_think(sid, piece),
             on_answer=lambda piece: self._on_answer(sid, piece),
             on_log=self.sig_log.emit)
@@ -584,13 +726,19 @@ class AgentWorker(QThread):
             return
         self.sig_log.emit(auto_topology.notice(keyword))
         self.sig_state.emit("自动拓扑巡检：截取窗口并识读…")
+        scope = self._session_scope(session)
         try:
             await self._ensure_vision()
             result = await asyncio.to_thread(
                 auto_topology.auto_inspect, keyword, None, force, False,
                 None, None, session)
-            self.sig_topology.emit(auto_topology.render_result(result))
+            # 会话级事件：GUI 只把结果贴到该会话；切走后不再往新会话的对话区写。
+            self._emit(EventType.TOPOLOGY,
+                       {"text": auto_topology.render_result(result)}, scope)
         except Exception as e:
+            self._emit(EventType.ERROR,
+                       {"text": f"[自动拓扑巡检] 失败：{type(e).__name__}: {e}"
+                                "（不影响对话）", "fatal": False}, scope)
             self.sig_log.emit(f"[自动拓扑巡检] 失败：{type(e).__name__}: {e}（不影响对话）")
         finally:
             self.sig_state.emit("就绪")
@@ -606,11 +754,16 @@ class AgentWorker(QThread):
         """
         try:
             devices = await self._services.device_probe(session=session)
-            self.sig_devices.emit({"ok": True, "devices": devices,
-                                   "session": session, "error": ""}, gen)
+            self._emit(EventType.DEVICES,
+                       {"ok": True, "devices": devices,
+                        "session": session, "error": "", "gen": gen},
+                       self._session_scope(session))
         except Exception as e:
             msg = f"{type(e).__name__}: {e}"
-            self.sig_devices.emit({"ok": False, "devices": [], "error": msg}, gen)
+            self._emit(EventType.DEVICES,
+                       {"ok": False, "devices": [], "error": msg,
+                        "session": session, "gen": gen},
+                       self._session_scope(session))
             self.sig_log.emit(f"[设备管理] 探测失败：{msg}")
 
     # ------------------------------------------------------------ 拓扑 / 等保
@@ -628,7 +781,8 @@ class AgentWorker(QThread):
         except Exception as e:  # noqa: BLE001
             model = {"ok": False, "nodes": [], "edges": [], "error":
                      f"{type(e).__name__}: {e}"}
-        self.sig_topology_model.emit(model)
+        self._emit(EventType.TOPOLOGY_MODEL, {"model": model},
+                   self._session_scope(session))
 
     async def _compliance_scan(self, keys: list, session: str = "") -> None:
         """一键安全检查：逐台拉配置跑 dengbao 规则（只读 display，线程池并发）。
@@ -662,7 +816,8 @@ class AgentWorker(QThread):
             report = {"results": [], "errors": [f"{type(e).__name__}: {e}"],
                       "generated": ""}
             self.sig_log.emit(f"[等保检查] 失败：{type(e).__name__}: {e}")
-        self.sig_compliance.emit(report)
+        self._emit(EventType.COMPLIANCE, {"report": report},
+                   self._session_scope(session))
 
     # ------------------------------------------------------------ 控制台命令
     async def _command(self, p: dict) -> None:
@@ -676,11 +831,14 @@ class AgentWorker(QThread):
             if result.reset_history:
                 self._history.clear()
                 return
-            self.sig_result.emit(result.name, result.text)
+            self._emit(EventType.COMMAND_RESULT,
+                       {"name": result.name, "text": result.text})
             if result.refresh_services:
                 await self._emit_services()
         except Exception as e:
-            self.sig_result.emit(name, f"命令执行失败：{type(e).__name__}: {e}")
+            self._emit(EventType.COMMAND_RESULT,
+                       {"name": name,
+                        "text": f"命令执行失败：{type(e).__name__}: {e}"})
 
     async def _vision_report(self) -> str:
         return await self._services.vision_report()
@@ -698,14 +856,17 @@ class AgentWorker(QThread):
             if not started and self._local.running:
                 self.sig_log.emit("（复用了已在运行的实例）")
         except Exception as e:
-            self.sig_error.emit(f"本地服务启动失败：{type(e).__name__}: {e}")
+            self._emit(EventType.ERROR,
+                       {"text": f"本地服务启动失败：{type(e).__name__}: {e}",
+                        "fatal": False})
         await self._emit_services()
 
     def _set_provider(self, name: str) -> None:
         try:
             prov = set_active(name)
         except KeyError as e:
-            self.sig_error.emit(str(e.args[0] if e.args else e))
+            self._emit(EventType.ERROR,
+                       {"text": str(e.args[0] if e.args else e), "fatal": False})
             return
         # 记住选择：默认写 %USERPROFILE%\.networkclaw\networkclaw.json，重启自动还原
         try:
@@ -715,7 +876,7 @@ class AgentWorker(QThread):
         except OSError as e:
             self.sig_log.emit(f"[警告] 模型选择未能持久化：{e}")
         self.sig_log.emit(f"已切换到 {prov.label}（{prov.model}）")
-        self.sig_providers.emit(provider_summary())
+        self._emit(EventType.PROVIDERS, {"providers": provider_summary()})
         if prov.needs_key and not prov.api_key_value:
             self.sig_log.emit(f"[警告] 该提供方还没有 API Key，请设置环境变量 "
                               f"{prov.api_key_env or 'DEEPSEEK_API_KEY'}，或在设置里填写")
@@ -731,15 +892,15 @@ class AgentWorker(QThread):
         key = (key or "").strip()
         alt_key = (alt_key or "").strip()
         if not key and not alt_key:
-            self.sig_result.emit("key", "密钥为空，未做修改")
+            self._emit(EventType.COMMAND_RESULT, {"name": "key", "text": "密钥为空，未做修改"})
             return
         try:
             prov = get_provider(provider or "deepseek-flash")
         except KeyError:
-            self.sig_result.emit("key", f"未知提供方 {provider}，密钥未保存")
+            self._emit(EventType.COMMAND_RESULT, {"name": "key", "text": f"未知提供方 {provider}，密钥未保存"})
             return
         if not prov.needs_key:
-            self.sig_result.emit("key", f"{prov.label} 无需密钥，已忽略")
+            self._emit(EventType.COMMAND_RESULT, {"name": "key", "text": f"{prov.label} 无需密钥，已忽略"})
             return
 
         saved = "仅本次运行有效"
@@ -758,6 +919,6 @@ class AgentWorker(QThread):
         except OSError as e:
             saved = f"持久化失败（{e}），仅本次运行有效"
         load_providers(refresh=True)
-        self.sig_providers.emit(provider_summary())
+        self._emit(EventType.PROVIDERS, {"providers": provider_summary()})
         which = "/".join(x for x, ok in (("主 Key", key), ("备用 Key", alt_key)) if ok)
-        self.sig_result.emit("key", f"已设置 {prov.name} 的 {which}（{saved}）")
+        self._emit(EventType.COMMAND_RESULT, {"name": "key", "text": f"已设置 {prov.name} 的 {which}（{saved}）"})

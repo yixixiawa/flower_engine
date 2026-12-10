@@ -58,6 +58,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.llama_start import find_mmproj, find_model
+from core.event_identity import EventType, GuiEvent, RequestRegistry, RequestState
 from core.workspace_store import DEFAULT_ID, WorkspaceStorageError, WorkspaceStore
 from core.paste_store import save_bytes
 from core.paths import BASE_DIR
@@ -427,6 +428,16 @@ class MainWindow(QMainWindow):
         # 只存内存（不落盘）——没发出去的话本来就没进任何会话，重启丢弃是预期行为。
         self._draft_cache = {"text": "", "images": []}
         self._busy = False
+        # 【Phase 6】请求身份与生命周期隔离：
+        # _gui_events  本轮进程内的请求台账（只读判断「事件还有效吗」）
+        # _busy_request_id  当前占用 busy 的请求；只有它能复位 busy
+        # _view_request     session -> 正在该会话对话区展示的 request_id
+        # _request_stats    request -> token 累计（不混用同一个全局值）
+        self._gui_events = RequestRegistry()
+        self._busy_request_id = ""
+        self._view_request: dict[str, str] = {}
+        self._request_stats: dict[str, dict] = {}
+        self._cancelled_requests: set[str] = set()
         self.tools_cache: list[dict] = []
         self.providers_cache: list[dict] = []
 
@@ -698,7 +709,7 @@ class MainWindow(QMainWindow):
         self.send_btn.setObjectName("Primary")
         self.send_btn.setMinimumHeight(34)
         self.send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.send_btn.clicked.connect(self._send)
+        self.send_btn.clicked.connect(self._on_send_clicked)
         img_btn = QPushButton("图片")
         img_btn.setObjectName("Ghost")
         img_btn.setToolTip("附加拓扑截图（可多选）")
@@ -881,7 +892,16 @@ class MainWindow(QMainWindow):
             self._topo_loaded = True
             self._refresh_topology()
 
-    def _on_devices(self, payload, gen: int = 0):
+    def _on_devices(self, event: GuiEvent):
+        """设备探测结果（会话级事件）：只接受「本会话 + 最新一代」的结果。"""
+        payload = dict(event.payload or {})
+        gen = int(payload.get("gen") or 0)
+        # 会话级隔离：切走之后旧会话的探测结果不能覆盖当前表格（P6-02）
+        if event.scope.session_id and not self._session_visible(event.scope):
+            return
+        self._fill_devices(payload, gen)
+
+    def _fill_devices(self, payload, gen: int = 0):
         """填充设备表（绿点=在线，灰点=离线）。
 
         payload 为 {"ok","devices","error"}；gen 不是最新一代就直接丢弃——
@@ -1026,7 +1046,10 @@ class MainWindow(QMainWindow):
         self.topo_status.setText("拓扑加载中…")
         self.worker.submit("topology_build", session=self._current_sid())
 
-    def _on_topology_model(self, payload: dict):
+    def _on_topology_model(self, event: GuiEvent):
+        if event.scope.session_id and not self._session_visible(event.scope):
+            return
+        payload = dict(event.payload.get("model") or {})
         self._topo_model = payload
         nodes = payload.get("nodes") or []
         if not nodes:
@@ -1114,7 +1137,14 @@ class MainWindow(QMainWindow):
                            keys=[f"{d.get('host')}:{d.get('port')}" for d in online],
                            session=self._current_sid())
 
-    def _on_compliance(self, report: dict):
+    def _on_compliance(self, event: GuiEvent):
+        if event.scope.session_id and not self._session_visible(event.scope):
+            self._compliance_busy = False
+            self.topo_scan_btn.setEnabled(True)
+            self._append_log(f"[等保检查] 会话 {event.scope.session_id} 的结果"
+                             f"不属于当前会话，已跳过\n")
+            return
+        report = dict(event.payload.get("report") or {})
         self._compliance_busy = False
         self.topo_scan_btn.setEnabled(True)
         self._last_compliance = report
@@ -1176,25 +1206,178 @@ class MainWindow(QMainWindow):
         # 有 20s 超时，后台一旦被卡住的信号拖住就会整任务崩溃）。
         # 配合 worker 侧 50ms 节流聚合，事件量从「与 token 数成正比」压到
         # 「与时间成正比」，队列不会堆积。
+        #
+        # Phase 6：状态类事件全部走 sig_event（GuiEvent 信封，带 request_id /
+        # session_id / workspace_id），由 _on_worker_event 统一分发与过滤；
+        # 文本日志与状态栏仍是独立通道（它们不承载请求身份）。
         queued = Qt.ConnectionType.QueuedConnection
         w.sig_log.connect(self._append_log, queued)
         w.sig_state.connect(self._on_state, queued)
-        w.sig_ready.connect(self._on_ready, queued)
-        w.sig_think.connect(self._on_think, queued)
-        w.sig_answer.connect(self._on_answer, queued)
-        w.sig_output_begin.connect(self._on_output_begin, queued)
-        w.sig_answer_done.connect(self._on_answer_done, queued)
-        w.sig_stats.connect(self._on_stats, queued)
-        w.sig_error.connect(self._on_error, queued)
-        w.sig_confirmation_required.connect(self._on_confirmation_required, queued)
-        w.sig_busy.connect(self._on_busy, queued)
-        w.sig_result.connect(self._on_command_result, queued)
-        w.sig_services.connect(self._on_services, queued)
-        w.sig_providers.connect(self._apply_providers, queued)
-        w.sig_topology.connect(self._on_topology, queued)
-        w.sig_devices.connect(self._on_devices, queued)
-        w.sig_topology_model.connect(self._on_topology_model, queued)
-        w.sig_compliance.connect(self._on_compliance, queued)
+        w.sig_event.connect(self._on_worker_event, queued)
+
+    # -------------------------------------------------- 事件分发（Phase 6）
+    def _on_worker_event(self, event):
+        """统一事件入口：先按类型分发，再由各处理器决定「展示 / 持久化 / 丢弃」。"""
+        if not isinstance(event, GuiEvent):
+            return
+        kind = event.event_type
+        handler = {
+            EventType.REQUEST_STARTED: self._on_request_started,
+            EventType.ANSWER_STARTED: self._on_answer_started,
+            EventType.TOKEN_UPDATE: self._on_token_update,
+            EventType.TOOL_STARTED: self._on_tool_started,
+            EventType.TOOL_FINISHED: self._on_tool_finished,
+            EventType.STATS: self._on_stats_event,
+            EventType.ERROR: self._on_error_event,
+            EventType.CANCELLED: self._on_cancelled_event,
+            EventType.ANSWER_DONE: self._on_answer_done,
+            EventType.BUSY_CHANGED: self._on_busy_event,
+            EventType.REQUEST_FINISHED: self._on_request_finished,
+            EventType.CONFIRMATION_REQUIRED: self._on_confirmation_required,
+            EventType.READY: lambda e: self._on_ready(e.payload),
+            EventType.PROVIDERS: lambda e: self._apply_providers(
+                e.payload.get("providers") or []),
+            EventType.SERVICES: lambda e: self._on_services(e.payload.get("services") or {}),
+            EventType.COMMAND_RESULT: lambda e: self._on_command_result(
+                str(e.payload.get("name", "")), str(e.payload.get("text", ""))),
+            EventType.DEVICES: self._on_devices,
+            EventType.TOPOLOGY: self._on_topology,
+            EventType.TOPOLOGY_MODEL: self._on_topology_model,
+            EventType.COMPLIANCE: self._on_compliance,
+        }.get(kind)
+        if handler is None:
+            self._append_log(f"[事件] 未知事件类型：{kind}\n")
+            return
+        handler(event)
+
+    def _display_allowed(self, scope) -> bool:
+        """这条事件是否该更新**当前对话区**（展示作用域）。
+
+        三个作用域必须分开（P6-02）：
+        · 持久化：只要求会话仍存在（见 _on_answer_done），与当前界面无关；
+        · 展示：必须是当前会话，且是该会话「最新一轮」请求——旧请求的迟到
+          片段/错误不得覆盖新请求已经画出来的内容；
+        · 全局统计：按 request_id 归档，永远不覆盖别人的数字。
+        """
+        if not scope.is_request or self.current_session is None:
+            return False
+        if scope.session_id != self.current_session.sid:
+            return False
+        return self._view_request.get(scope.session_id, "") == scope.request_id
+
+    def _session_visible(self, scope) -> bool:
+        """会话级事件（设备/拓扑/巡检）是否属于当前会话。"""
+        if self.current_session is None:
+            return False
+        return bool(scope.session_id) and scope.session_id == self.current_session.sid
+
+    def _on_request_started(self, event: GuiEvent):
+        scope = event.scope
+        rid = scope.request_id
+        self._gui_events.register(scope)
+        self._view_request[scope.session_id] = rid
+        self._request_stats[rid] = {"output_tokens": 0, "think": 0, "answer": 0}
+        self._cancelled_requests.discard(rid)
+        self._append_log(f"[请求 {rid[:8]}] 开始：{scope.workspace_id}/{scope.session_id}"
+                        f"（{event.payload.get('mode', '')}）\n")
+        if self._display_allowed(scope):
+            # 新一轮开始：清掉上一轮可能残留的片段缓冲与气泡指针
+            self._pending_think.clear()
+            self._pending_answer.clear()
+            self._active_bubble = self.chat.add_bubble("assistant", "生成中…")
+
+    def _on_answer_started(self, event: GuiEvent):
+        if not self._display_allowed(event.scope):
+            return
+        if self._active_bubble is None:
+            self._active_bubble = self.chat.add_bubble("assistant", "生成中…")
+
+    def _on_token_update(self, event: GuiEvent):
+        if not self._display_allowed(event.scope):
+            return
+        text = str(event.payload.get("text") or "")
+        if not text:
+            return
+        if self._active_bubble is None:
+            self._active_bubble = self.chat.add_bubble("assistant", "生成中…")
+        if event.payload.get("channel") == "think":
+            self._pending_think.append(text)
+        else:
+            self._pending_answer.append(text)
+
+    def _on_tool_started(self, event: GuiEvent):
+        tool = str(event.payload.get("tool") or "")
+        self._append_log(f"[工具] 调用 {tool}（第 {event.payload.get('round')} 轮）\n")
+        if self._display_allowed(event.scope) and self._active_bubble is not None:
+            self._active_bubble.set_meta(f"调用工具：{tool}")
+
+    def _on_tool_finished(self, event: GuiEvent):
+        if not self._display_allowed(event.scope):
+            return
+        if self._active_bubble is not None:
+            self._active_bubble.set_meta(f"工具 {event.payload.get('tool')} 完成，整理回答…")
+
+    def _on_stats_event(self, event: GuiEvent):
+        rid = event.scope.request_id
+        cumulative = dict(event.payload.get("cumulative") or {})
+        if rid:
+            # 按请求归档：A 的迟到统计不会改到 B 的数字（P6-05）
+            self._request_stats[rid] = cumulative
+        if not self._display_allowed(event.scope):
+            return
+        self._last_stats = dict(event.payload)
+        note = "服务端统计" if event.payload.get("server_side") else "按输出块近似"
+        self.status_right.setText(
+            f"token：{cumulative.get('output_tokens', 0)}"
+            f"（本次 {event.payload.get('output_tokens', 0)}，"
+            f"思考 {event.payload.get('think', 0)} ＋ 回答 {event.payload.get('answer', 0)}，{note}）")
+
+    def _on_busy_event(self, event: GuiEvent):
+        busy = bool(event.payload.get("busy"))
+        rid = event.scope.request_id
+        if busy:
+            self._busy_request_id = rid
+            self._set_busy_ui(True)
+            return
+        # 只认「持有 busy 的那条请求」的复位信号：
+        # A 结束（False）不得清掉 B 的 busy 状态（P6-03）。
+        if not rid or rid != self._busy_request_id:
+            return
+        self._busy_request_id = ""
+        self._set_busy_ui(False)
+
+    def _set_busy_ui(self, busy: bool):
+        self._busy = busy
+        # 忙时按钮变成「停止」并保持可点：停止按钮只取消本条 request_id（P6-04）
+        self.send_btn.setText("停止" if busy else "发送")
+        self.send_btn.setEnabled(True)
+
+    def _on_cancelled_event(self, event: GuiEvent):
+        reason = str(event.payload.get("reason") or "已取消")
+        self._append_log(f"[取消] 请求 {event.scope.request_id[:8]}：{reason}\n")
+        if not self._display_allowed(event.scope):
+            return
+        self._flush_stream()
+        if self._active_bubble is not None:
+            self._active_bubble.set_meta("已取消")
+            self._active_bubble.finalize()
+        self._active_bubble = None
+
+    def _on_request_finished(self, event: GuiEvent):
+        rid = event.scope.request_id
+        raw = str(event.payload.get("state") or "")
+        try:
+            self._gui_events.finish(rid, RequestState(raw))
+        except ValueError:
+            pass
+        self._cancelled_requests.discard(rid)
+        if rid and rid == self._busy_request_id:
+            self._busy_request_id = ""
+            self._set_busy_ui(False)
+        self._append_log(f"[请求 {rid[:8]}] 结束：{raw}"
+                        f"（{event.payload.get('elapsed')}s）\n")
+        # 只保留最近的台账，避免长跑进程无限增长
+        self._gui_events.purge_finished(keep=64)
 
     def _on_state(self, text: str):
         self.status_left.setText(text)
@@ -1241,30 +1424,7 @@ class MainWindow(QMainWindow):
         if snap.get("mmproj"):
             self.row_vision.setToolTip(f"mmproj：{snap['mmproj']}")
 
-    def _on_busy(self, busy: bool):
-        self._busy = busy
-        self.send_btn.setEnabled(not busy)
-        self.send_btn.setText("生成中…" if busy else "发送")
-
     # -------------------------------------------------- 流式渲染
-    def _on_output_begin(self, sid: str, kind: str):
-        if self.current_session is None or sid != self.current_session.sid:
-            return
-        if self._active_bubble is None:
-            self._active_bubble = self.chat.add_bubble("assistant", "生成中…")
-
-    def _on_think(self, sid: str, piece: str):
-        if self.current_session is None or sid != self.current_session.sid:
-            return
-        self._pending_think.append(piece)
-
-    def _on_answer(self, sid: str, piece: str):
-        if self.current_session is None or sid != self.current_session.sid:
-            return
-        if self._active_bubble is None:
-            self._active_bubble = self.chat.add_bubble("assistant", "生成中…")
-        self._pending_answer.append(piece)
-
     def _flush_stream(self):
         if self._pending_think and self._active_bubble is not None:
             self._active_bubble.append_think("".join(self._pending_think))
@@ -1274,17 +1434,23 @@ class MainWindow(QMainWindow):
             self._pending_answer.clear()
             self.chat.scroll_to_bottom()
 
-    def _on_answer_done(self, answer: str, meta: dict):
-        sid = meta.get("sid", "")
+    def _on_answer_done(self, event: GuiEvent):
+        answer = str(event.payload.get("answer") or "")
+        meta = dict(event.payload.get("meta") or {})
+        sid = str(meta.get("sid") or event.scope.session_id or "")
         session = self.store.get(sid) if sid else None
         if session is None:
+            # 会话已删除：迟到的回答无处落盘，也绝不能顺手造一条新会话（P6 测试 7）
+            self._append_log(f"[丢弃] 会话 {sid!r} 已删除，迟到的回答未写入\n")
             return
-        is_current = self.current_session is not None and sid == self.current_session.sid
-        if not is_current:
+        if not self._display_allowed(event.scope):
+            # 不是当前界面：只做持久化，不碰对话区（P6-02 作用域分离）
             session.add_record(meta.get("mode", "agent"), meta.get("question", ""),
                                answer, meta.get("provider", ""), meta.get("elapsed", 0.0))
             self.store.touch(sid)
             self._refresh_session_list()
+            self._append_log(f"[会话 {sid}] 请求 {event.scope.request_id[:8]} "
+                             f"已在后台写回\n")
             return
         self._flush_stream()
         if self._active_bubble is None:
@@ -1297,22 +1463,22 @@ class MainWindow(QMainWindow):
         self.chat.scroll_to_bottom(force=True)
         self._active_bubble = None
 
-        if session is not None:
-            session.add_record(
-                meta.get("mode", "agent"), meta.get("question", self._last_question), answer,
-                meta.get("provider", ""), meta.get("elapsed", 0.0))
-            self.store.touch(session.sid)
-            self._refresh_session_list()
+        session.add_record(
+            meta.get("mode", "agent"), meta.get("question", self._last_question), answer,
+            meta.get("provider", ""), meta.get("elapsed", 0.0))
+        self.store.touch(session.sid)
+        self._refresh_session_list()
 
-    def _on_stats(self, stats: dict):
-        self._last_stats = stats
-        cumulative = stats.get("cumulative") or {}
-        note = "服务端统计" if stats.get("server_side") else "按输出块近似"
-        self.status_right.setText(
-            f"token：{cumulative.get('output_tokens', 0)}（本次 {stats.get('output_tokens', 0)}，"
-            f"思考 {stats.get('think', 0)} ＋ 回答 {stats.get('answer', 0)}，{note}）")
-
-    def _on_error(self, text: str):
+    def _on_error_event(self, event: GuiEvent):
+        text = str(event.payload.get("text") or "")
+        if event.scope.is_request and not self._display_allowed(event.scope):
+            # 别人的请求（或已切走的会话）出错：只留日志，不往当前对话区贴错误（P6 测试 4）
+            self._append_log(f"[错误·{event.scope}] {text}\n")
+            return
+        if event.scope.is_session and not self._session_visible(event.scope):
+            self._append_log(f"[错误·{event.scope}] {text}\n")
+            return
+        self._append_log(f"[错误] {text}\n")
         self._flush_stream()
         bubble = self.chat.add_bubble("error", "")
         bubble.append_answer(text)
@@ -1326,11 +1492,13 @@ class MainWindow(QMainWindow):
             self._active_bubble.finalize()
         self._active_bubble = None
 
-    def _on_confirmation_required(self, pending: dict):
+    def _on_confirmation_required(self, event: GuiEvent):
+        pending = dict(event.payload)
         command = str(pending.get("command", ""))
         target = str(pending.get("target", ""))
         session = str(pending.get("session", ""))
         detail = f"设备：{target}\n会话：{session}\n\n命令：\n{command}"
+        self._append_log(f"[确认] 请求 {event.scope.request_id[:8]} 等待确认：{command}\n")
         approved = QMessageBox.question(
             self, "确认执行配置命令", detail + "\n\n确认后仅允许执行这一条命令，且 token 只可使用一次。",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -1352,6 +1520,31 @@ class MainWindow(QMainWindow):
         return " ｜ ".join(bits)
 
     # ============================================================ 提问
+    def _on_send_clicked(self):
+        """发送按钮一个位置两种语义：空闲时发送，忙时取消**当前这条**请求。"""
+        if self._busy:
+            self._cancel_current_request()
+        else:
+            self._send()
+
+    def _cancel_current_request(self):
+        """停止按钮：只取消持有 busy 的那条 request_id（P6-04）。
+
+        幂等：同一请求重复点击不再发取消；不同请求互不影响。
+        """
+        rid = self._busy_request_id
+        if not rid:
+            self._append_log("[取消] 当前没有正在运行的请求\n")
+            return
+        if rid in self._cancelled_requests:
+            return
+        self._cancelled_requests.add(rid)
+        self._append_log(f"[取消] 已请求取消 {rid[:8]}（不影响其它会话的请求）\n")
+        # 立刻给反馈；真正的复位由 request_finished 事件负责（可能是几秒后）
+        self.send_btn.setEnabled(False)
+        self.send_btn.setText("取消中…")
+        self.worker.cancel_request(rid)
+
     def _send(self):
         text = self.input.toPlainText().strip()
         if self._busy:
@@ -1515,6 +1708,8 @@ class MainWindow(QMainWindow):
         self.current_session = None
         self._active_bubble = None
         self.chat.clear()
+        self._pending_think.clear()
+        self._pending_answer.clear()
         self._refresh_session_list()
         self._refresh_welcome()
         if getattr(self, "chat_stack", None) is not None:
@@ -1537,6 +1732,9 @@ class MainWindow(QMainWindow):
         self.current_session = None            # 草稿态：不持有任何会话
         self.chat.clear()
         self._active_bubble = None
+        # 片段缓冲属于旧会话：不清掉的话，新会话的首个 token 会把旧文本一起画进去
+        self._pending_think.clear()
+        self._pending_answer.clear()
         if getattr(self, "chat_stack", None) is not None:
             self.chat_stack.setCurrentIndex(PAGE_CHAT)
         self._refresh_session_list()
@@ -1617,6 +1815,9 @@ class MainWindow(QMainWindow):
         self._invalidate_session_views()
         self.chat.clear()
         self._active_bubble = None
+        # 片段缓冲属于旧会话：不清掉的话，新会话的首个 token 会把旧文本一起画进去
+        self._pending_think.clear()
+        self._pending_answer.clear()
         if getattr(self, "chat_stack", None) is not None:
             self.chat_stack.setCurrentIndex(PAGE_CHAT)
         for rec in session.records:
@@ -1651,6 +1852,9 @@ class MainWindow(QMainWindow):
         self.store.delete(sid)
         self._ws_io(self.workspaces.remove_session, sid)   # 工作区只清引用，不删工作区本身
         self._purge_topology(sid)                          # 清理该会话的拓扑快照
+        # 事件台账同步收缩：该会话的迟到事件从此没有可写目标（P6 测试 7）
+        self._view_request.pop(sid, None)
+        self._gui_events.purge_sessions([s.sid for s in self.store.sessions])
         if not was_current:
             self._refresh_session_list()
             return
@@ -1907,8 +2111,19 @@ class MainWindow(QMainWindow):
     def _on_command_result(self, name: str, text: str):
         self._echo(f"[{name}]\n{text}\n")
 
-    def _on_topology(self, text: str):
-        """自动拓扑巡检结果 → 对话区气泡（用户可见、可追溯）"""
+    def _on_topology(self, event: GuiEvent):
+        """自动拓扑巡检结果 → 该会话的对话气泡（用户可见、可追溯）。
+
+        巡检是会话级异步任务：用户切走后不再把结果贴到别的会话里，
+        只留运行日志（快照已按会话落盘，切回来能看到拓扑页签）。
+        """
+        text = str(event.payload.get("text") or "")
+        if not text:
+            return
+        if not self._session_visible(event.scope):
+            self._append_log(f"[自动拓扑巡检] 结果属于会话 {event.scope.session_id}"
+                             f"（当前不在该会话，已跳过展示）\n")
+            return
         bubble = self.chat.add_bubble("assistant", "")
         bubble.append_answer(text)
         bubble.set_meta("自动拓扑巡检")
