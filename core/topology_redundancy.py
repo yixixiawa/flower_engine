@@ -70,7 +70,7 @@ def _link_redundancy(graph: TopologyGraph, edge: dict) -> dict:
     if count == 0:
         verdict = "无备份路径（单链路）"
     elif not verified:
-        verdict = "存在替代路径，但含 MAC 推导链路，待验证"
+        verdict = "存在替代路径，但含 MAC 推导或未知证据链路，待验证"
     else:
         verdict = "存在替代路径（链路级冗余）"
     return {
@@ -111,18 +111,26 @@ def analyze(session: str = "", focus: str = "",
         focus_id = hits[0]
 
     total = len(graph.nodes)
+    direction = graph.direction()
     all_points = graph.articulation_points()
     single_names = {p["name"] for p in all_points}
     single_points = []
+    affected_counts: list[int] = []
     for item in all_points:
-        cut = len(item["cut_off"])
+        affected = item["cut_off"] or [n for comp in item["split_components"] for n in comp]
+        affected_counts.append(len(affected))
         entry = {
             "id": item["id"], "name": item["name"],
             "cut_off": item["cut_off_names"],
-            "severity": "high" if total and cut >= max(2, total // 3) else item["severity"],
-            "basis": "移除该设备后连通分量增加，说明它在当前拓扑里不可替代",
+            "split_components": item["split_components"],
+            "direction_status": item["direction_status"],
+            "severity": "high" if total and len(affected) >= max(2, total // 3)
+            else item["severity"],
+            "basis": ("移除该设备后连通分量增加，说明它在当前拓扑里不可替代"
+                      if item["direction_status"] == "known"
+                      else "移除该设备后连通分量增加；方向证据不足，不能判定上下游受害侧"),
         }
-        if focus_id and focus_id not in {item["id"], *item["cut_off"]}:
+        if focus_id and focus_id not in {item["id"], *affected}:
             continue
         single_points.append(entry)
 
@@ -151,7 +159,7 @@ def analyze(session: str = "", focus: str = "",
         over_dependency = [x for x in over_dependency if x["id"] == focus_id]
 
     partition_risk = any(
-        total and len(sp["cut_off"]) >= max(2, total // 2) for sp in single_points)
+        total and count >= max(2, total // 2) for count in affected_counts)
 
     return {
         "ok": True,
@@ -161,14 +169,16 @@ def analyze(session: str = "", focus: str = "",
         "redundant_links": redundant,
         "over_dependency": over_dependency,
         "partition_risk": partition_risk,
+        "direction_status": direction["status"],
         "confidence": _worst(graph.facts.confidence_floor(),
                              "high" if redundant and all(r["verified"] for r in redundant)
                              else "medium"),
         "warnings": list(graph.facts.warnings),
         "limitations": list(LIMITATIONS),
         "basis": [
-            f"上行根：{', '.join(graph.name_of(r) for r in graph.roots()) or '未识别'}",
-            "单点判定＝移除节点后连通分量增加；伪冗余判定＝两条路径共用中转设备",
+            (f"上行根：{', '.join(graph.name_of(r) for r in direction['roots'])}"
+             if direction["status"] == "known" else "方向未知：不输出确定性上下游结论"),
+            "单点判定＝移除节点后连通分量增加；冗余判定＝替代路径及路径证据",
         ],
     }
 
@@ -180,6 +190,8 @@ def summarize(result: dict) -> str:
     scope = result.get("scope") or {}
     lines = [f"冗余分析（{scope.get('focus')}；设备 {scope.get('nodes')} 台、"
              f"链路 {scope.get('edges')} 条；置信度 {result.get('confidence')}）"]
+    if result.get("direction_status") in {"direction_unknown", "partial"}:
+        lines.append("方向未知：单点结论只报告连通分量分裂，不判定上下游受害侧")
     sps = result.get("single_points") or []
     if sps:
         lines.append("单点故障：" + "；".join(

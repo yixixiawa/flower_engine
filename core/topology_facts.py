@@ -36,9 +36,17 @@ STALE_WARN_MIN = 24 * 60
 #: 超过 7 天：拒绝给出确定结论（快照太旧，分析等于猜）
 STALE_REFUSE_MIN = 7 * 24 * 60
 
-#: 端点直连证据 → 置信度。LLDP/CDP 是设备自己报的邻居，MAC 表是推导。
-EVIDENCE_CONFIDENCE = {"lldp": "high", "cdp": "high", "mac": "medium"}
+#: 端点直连证据 → 该证据允许的最高置信度。LLDP/CDP 是设备自己报的邻居，
+#: MAC 表是推导，人工录入是外部声明；**缺失证据就是 unknown，不能借 LLDP 的名**。
+EVIDENCE_CONFIDENCE = {
+    "lldp": "high",
+    "cdp": "high",
+    "mac": "medium",
+    "manual": "medium",
+    "unknown": "low",
+}
 HIGH_CONFIDENCE_EVIDENCE = frozenset({"lldp", "cdp"})
+_CONFIDENCE_RANK = {"low": 1, "medium": 2, "high": 3}
 
 
 class SnapshotUnavailable(Exception):
@@ -89,11 +97,30 @@ class TopoFacts:
     def node(self, node_id: str) -> dict | None:
         return self.nodes.get(node_id)
 
+    def freshness(self) -> str:
+        """数据时效状态：``fresh`` / ``stale`` / ``unknown``。"""
+        if self.age_min is None:
+            return "unknown"
+        return "stale" if self.age_min > STALE_WARN_MIN else "fresh"
+
     def confidence_floor(self) -> str:
-        """整份快照的置信上限：过期就整体降级，避免「局部高置信」误导。"""
-        if self.age_min is not None and self.age_min > STALE_WARN_MIN:
-            return "low"
-        return "high"
+        """整份快照的置信下限，综合时效、链路证据与结构完整性。
+
+        时间未知不能伪装成新鲜数据；未知来源链路也不能靠其它 LLDP 链路把整体
+        置信度抬上去。这里返回的是**所有分析结论都不得高于**的下限。
+        """
+        floor = "high" if self.freshness() == "fresh" else "low"
+        for edge in self.edges:
+            level = str(edge.get("confidence") or "low").lower()
+            if level not in _CONFIDENCE_RANK:
+                level = "low"
+            if _CONFIDENCE_RANK[level] < _CONFIDENCE_RANK[floor]:
+                floor = level
+        # 一条链路都没有、或关键链路被剔除，说明结构不完整；不能给高置信。
+        if not self.edges or self.dropped_edges:
+            floor = "medium" if _CONFIDENCE_RANK[floor] > _CONFIDENCE_RANK["medium"] \
+                else floor
+        return floor
 
     def as_dict(self) -> dict:
         return {
@@ -101,6 +128,7 @@ class TopoFacts:
             "workspace_id": self.workspace_id,
             "generated": self.generated,
             "age_min": self.age_min,
+            "freshness": self.freshness(),
             "confidence": self.confidence_floor(),
             "nodes": list(self.nodes.values()),
             "edges": list(self.edges),
@@ -196,15 +224,27 @@ def _trust(data: dict, session: str, workspace_id: str, age_min: float | None) -
         raise SnapshotUntrusted(
             "快照是 v1 裸快照（无作用域元数据），无法验证归属；"
             "请重新执行拓扑发现后再分析", code="legacy_snapshot")
-    actual_sid = str(meta.get("session_id", ""))
-    if session and actual_sid != str(session):
+    actual_sid = str(meta.get("session_id", "") or "").strip()
+    requested_sid = str(session or "").strip()
+    if not actual_sid or not requested_sid:
         raise SnapshotUntrusted(
-            f"快照标记 session={actual_sid!r}，与请求的 {session!r} 不符",
+            f"快照或请求缺少 session_id（快照={actual_sid!r}，请求={requested_sid!r}）；"
+            "正常运行模式拒绝加载归属不完整的快照",
+            code="session_missing")
+    if actual_sid != requested_sid:
+        raise SnapshotUntrusted(
+            f"快照标记 session={actual_sid!r}，与请求的 {requested_sid!r} 不符",
             code="session_mismatch")
-    actual_ws = str(meta.get("workspace_id", ""))
-    if actual_ws and workspace_id and actual_ws != str(workspace_id):
+    actual_ws = str(meta.get("workspace_id", "") or "").strip()
+    requested_ws = str(workspace_id or "").strip()
+    if not actual_ws or not requested_ws:
         raise SnapshotUntrusted(
-            f"快照标记 workspace={actual_ws!r}，与请求的 {workspace_id!r} 不符",
+            f"快照或请求缺少 workspace_id（快照={actual_ws!r}，请求={requested_ws!r}）；"
+            "正常运行模式拒绝加载归属不完整的快照",
+            code="workspace_missing")
+    if actual_ws != requested_ws:
+        raise SnapshotUntrusted(
+            f"快照标记 workspace={actual_ws!r}，与请求的 {requested_ws!r} 不符",
             code="workspace_mismatch")
     if age_min is not None and age_min > STALE_REFUSE_MIN:
         raise SnapshotUntrusted(
@@ -281,9 +321,21 @@ def facts_from_data(data: dict, *, session: str = "", workspace_id: str = "",
         if a == b:
             facts.dropped_edges.append({"a": a, "b": b, "reason": "自环链路"})
             continue
-        evidence = str(link.get("evidence") or "lldp")
-        confidence = str(link.get("confidence")
-                         or EVIDENCE_CONFIDENCE.get(evidence, "low"))
+        evidence = str(link.get("evidence") or "unknown").strip().lower() or "unknown"
+        max_confidence = EVIDENCE_CONFIDENCE.get(evidence, "low")
+        confidence = str(link.get("confidence") or max_confidence).strip().lower()
+        if confidence not in _CONFIDENCE_RANK:
+            facts.warnings.append(
+                f"{a} ↔ {b} 的 confidence={confidence!r} 非法，已降为低置信")
+            confidence = "low"
+        elif _CONFIDENCE_RANK[confidence] > _CONFIDENCE_RANK[max_confidence]:
+            facts.warnings.append(
+                f"{a} ↔ {b} 声明 confidence={confidence}，但证据 {evidence} "
+                f"最高只支持 {max_confidence}，已降级")
+            confidence = max_confidence
+        if evidence == "unknown":
+            facts.warnings.append(
+                f"{a} ↔ {b} 缺少链路证据，按 unknown/低置信处理，不能视为 LLDP 直连")
         facts.edges.append({
             "a": a, "b": b,
             "a_if": str(link.get("a_interface") or ""),

@@ -120,3 +120,17 @@ def test_without_snapshot_returns_error():
     result = tr.analyze(session="r-none")
     assert result["ok"] is False
     assert result["error_code"] == "unavailable_snapshot"
+
+
+def test_no_direction_chain_reports_split_not_downstream(make_facts):
+    spec = _spec(["A", "B", "C"],
+                 [("A", "B", "GE1", "GE1", "lldp"),
+                  ("B", "C", "GE2", "GE1", "lldp")])
+    result = tr.analyze(facts=make_facts("r-no-direction", spec))
+    point = result["single_points"][0]
+    assert result["direction_status"] == "direction_unknown"
+    assert point["name"] == "B"
+    assert point["cut_off"] == []
+    assert point["split_components"] == [["A"], ["C"]]
+    assert "方向证据不足" in point["basis"]
+    assert "方向未知" in tr.summarize(result)

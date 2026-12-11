@@ -117,3 +117,94 @@ def test_dangling_edge_is_dropped_and_reported(write_topo, lab_triangle):
 def test_facts_from_data_requires_meta_when_not_legacy():
     with pytest.raises(SnapshotUntrusted):
         facts_from_data({"devices": []}, session="s", workspace_id="default")
+
+
+def _write_meta_snapshot(sid, meta):
+    from core import topology_flood
+
+    path = topology_flood.session_snapshot_path(sid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"devices": [], "links": [], "results": [],
+                                "parents": {}, "_meta": meta}, ensure_ascii=False),
+                    encoding="utf-8")
+    return path
+
+
+def test_missing_workspace_id_is_refused():
+    _write_meta_snapshot("f-no-ws", {"version": 2, "session_id": "f-no-ws",
+                                     "workspace_id": "", "updated_at": "x"})
+    with pytest.raises(SnapshotUntrusted) as exc:
+        load_facts("f-no-ws", workspace_id="default")
+    assert exc.value.code == "workspace_missing"
+
+
+def test_missing_session_id_is_refused():
+    _write_meta_snapshot("f-no-sid", {"version": 2, "session_id": "",
+                                      "workspace_id": "default", "updated_at": "x"})
+    with pytest.raises(SnapshotUntrusted) as exc:
+        load_facts("f-no-sid", workspace_id="default")
+    assert exc.value.code == "session_missing"
+
+
+def test_missing_requested_workspace_is_refused():
+    """请求上下文没解析出工作区时也必须失败关闭，不能拿快照值兜底。"""
+    data = {"devices": [], "links": [], "results": [], "parents": {},
+            "_meta": {"version": 2, "session_id": "s", "workspace_id": "default"}}
+    with pytest.raises(SnapshotUntrusted) as exc:
+        facts_from_data(data, session="s", workspace_id="")
+    assert exc.value.code == "workspace_missing"
+
+
+@pytest.mark.parametrize("evidence,expected_confidence,expected_verified", [
+    ("lldp", "high", True),
+    ("cdp", "high", True),
+    ("manual", "medium", False),
+    ("mac", "medium", False),
+    ("unknown", "low", False),
+])
+def test_link_evidence_has_independent_confidence(
+        write_topo, lab_triangle, evidence, expected_confidence, expected_verified):
+    lab_triangle["links"] = [{"a_device": "AR1", "a_interface": "GE0/0/0",
+                              "b_device": "SW1", "b_interface": "GE0/0/24",
+                              "evidence": evidence}]
+    write_topo("f-evidence", lab_triangle)
+    facts = load_facts("f-evidence")
+    edge = facts.edges[0]
+    assert edge["evidence"] == evidence
+    assert edge["confidence"] == expected_confidence
+    assert edge["observation"]["verified"] is expected_verified
+
+
+def test_missing_link_evidence_defaults_unknown_and_low(write_topo, lab_triangle):
+    lab_triangle["links"] = [{"a_device": "AR1", "a_interface": "GE0/0/0",
+                              "b_device": "SW1", "b_interface": "GE0/0/24"}]
+    write_topo("f-no-evidence", lab_triangle)
+    facts = load_facts("f-no-evidence")
+    edge = facts.edges[0]
+    assert edge["evidence"] == "unknown"
+    assert edge["confidence"] == "low"
+    assert edge["observation"]["verified"] is False
+    assert any("缺少链路证据" in w for w in facts.warnings)
+
+
+def test_unknown_evidence_cannot_inherit_declared_high_confidence(write_topo, lab_triangle):
+    lab_triangle["links"] = [{"a_device": "AR1", "a_interface": "GE0/0/0",
+                              "b_device": "SW1", "b_interface": "GE0/0/24",
+                              "evidence": "unknown", "confidence": "high"}]
+    write_topo("f-evidence-cap", lab_triangle)
+    facts = load_facts("f-evidence-cap")
+    assert facts.edges[0]["confidence"] == "low"
+    assert any("最高只支持 low" in w for w in facts.warnings)
+
+
+def test_unknown_snapshot_age_is_low_confidence(write_topo, lab_triangle):
+    write_topo("f-no-age", lab_triangle)
+    facts = facts_from_data(
+        {"devices": lab_triangle["devices"], "links": lab_triangle["links"],
+         "results": lab_triangle["results"], "parents": lab_triangle["parents"],
+         "generated": "", "_meta": {"version": 2, "session_id": "f-no-age",
+                                    "workspace_id": "default", "updated_at": ""}},
+        session="f-no-age", workspace_id="default", age_min=None)
+    assert facts.freshness() == "unknown"
+    assert facts.confidence_floor() == "low"
+    assert any("时效未知" in w for w in facts.warnings)

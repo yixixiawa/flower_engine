@@ -30,19 +30,24 @@ def _worst(*levels: str) -> str:
 
 def _reach_to_roots(graph: TopologyGraph, roots: list[str], *,
                     avoid_nodes=frozenset(), avoid_edges=frozenset()) -> set[str]:
-    """与「上行根」连通的节点集合（根被移除时退回最大连通分量）。"""
+    """与「上行根」连通的节点集合；没有可用根时返回空，不拿最大分量冒充上行侧。"""
     comps = graph.components(avoid_nodes=avoid_nodes, avoid_edges=avoid_edges)
-    if not comps:
-        return set()
     live_roots = [r for r in roots if r not in avoid_nodes]
-    if live_roots:
-        keep = set()
-        for comp in comps:
-            if set(comp) & set(live_roots):
-                keep |= set(comp)
-        if keep:
-            return keep
-    return set(comps[0])
+    if not comps or not live_roots:
+        return set()
+    keep: set[str] = set()
+    for comp in comps:
+        if set(comp) & set(live_roots):
+            keep |= set(comp)
+    return keep
+
+
+def _component_view(graph: TopologyGraph, *, avoid_nodes=frozenset(),
+                    avoid_edges=frozenset()) -> list[list[str]]:
+    """连通分量的可读视图；它是图论事实，不携带上下游含义。"""
+    return [[graph.name_of(n) for n in comp]
+            for comp in graph.components(avoid_nodes=avoid_nodes,
+                                         avoid_edges=avoid_edges)]
 
 
 def _open_graph(facts: TopoFacts | None, session: str,
@@ -115,10 +120,15 @@ def device_impact(device: str, session: str = "",
         return err
 
     node = graph.node(target) or {}
-    roots = graph.roots()
-    before = _reach_to_roots(graph, roots)
-    after = _reach_to_roots(graph, roots, avoid_nodes=frozenset({target}))
-    cut = sorted(before - after - {target}, key=graph.name_of)
+    direction = graph.direction()
+    direction_known = direction["status"] == "known"
+    roots = direction["roots"]
+    before = _reach_to_roots(graph, roots) if direction_known else set()
+    after = _reach_to_roots(graph, roots, avoid_nodes=frozenset({target})) \
+        if direction_known else set()
+    cut = sorted(before - after - {target}, key=graph.name_of) if direction_known else []
+    components_before = _component_view(graph)
+    components_after = _component_view(graph, avoid_nodes=frozenset({target}))
 
     confirmed: list[dict] = []
     suspected: list[dict] = []
@@ -139,7 +149,9 @@ def device_impact(device: str, session: str = "",
             suspected.append({
                 "id": item["id"], "name": name,
                 "reason": "邻居由 MAC 地址表推导（非设备自报）" if edge.get("evidence") == "mac"
-                          else "链路缺端口信息，无法确认为直连",
+                          else "链路证据未知，不能确认为设备自报的直连邻居"
+                          if edge.get("evidence") == "unknown"
+                          else "人工录入或链路缺端口信息，无法确认为直连",
                 "evidence": edge.get("evidence"),
                 "basis": "推导得到的邻居关系，需人工或重新探测确认",
             })
@@ -171,7 +183,11 @@ def device_impact(device: str, session: str = "",
     if not graph.facts.edges:
         unknown.append({"what": "受影响设备",
                         "reason": "快照里没有任何链路，无法判断传播范围"})
-    if not roots or roots == [target]:
+    if not direction_known:
+        unknown.append({"what": "上下游方向",
+                        "reason": "快照缺少完整父子方向证据（direction_unknown/partial），"
+                                  "只能确认连通分量变化，不能判断谁失去上行"})
+    elif not roots or roots == [target]:
         unknown.append({"what": "上行参照点",
                         "reason": "目标本身是唯一上行根，移除后没有参照点，"
                                   "「受影响」只能说明它与最大分量的关系"})
@@ -189,12 +205,17 @@ def device_impact(device: str, session: str = "",
         "unknown": unknown,
         "subnets": _subnet_facts(graph, [target] + [c["id"] for c in confirmed]),
         "vlans": _vlan_facts(graph, [target] + [c["id"] for c in confirmed]),
-        "paths": _impact_paths(graph, target, roots, confirmed, cut, max_hops),
+        "paths": _impact_paths(graph, target, roots, confirmed, cut, max_hops)
+        if direction_known else [],
         "cut_off": [graph.name_of(n) for n in cut],
+        "direction_status": direction["status"],
+        "components_before": components_before,
+        "components_after": components_after,
         "confidence": confidence,
         "warnings": list(graph.facts.warnings),
         "basis": [f"节点 {len(graph.nodes)} 台、链路 {len(graph.edges)} 条",
-                  f"上行根：{', '.join(graph.name_of(r) for r in roots) or '未识别'}",
+                  (f"上行根：{', '.join(graph.name_of(r) for r in roots)}"
+                   if direction_known else "方向未知：不输出确定性上下游结论"),
                   "结论基于快照的连通性推理，不代表业务流量实际受损范围"],
     }
 
@@ -247,30 +268,44 @@ def link_impact(a_device: str, b_device: str, session: str = "",
                 "error": f"快照里没有 {graph.name_of(a)} ↔ {graph.name_of(b)} 的链路",
                 "candidates": [graph.name_of(i["id"]) for i in graph.neighbors(a)]}
 
-    roots = graph.roots()
-    before = _reach_to_roots(graph, roots)
-    after = _reach_to_roots(graph, roots,
-                            avoid_edges=frozenset({(a, b)}))
-    # 端点自己「失去上行」不算被切走：它已经写在 confirmed 的断链结论里，
-    # 再列一遍会让人以为多了一台受害者。
-    cut_raw = set(before - after)
+    direction = graph.direction()
+    direction_known = direction["status"] == "known"
+    roots = direction["roots"]
+    before = _reach_to_roots(graph, roots) if direction_known else set()
+    after = _reach_to_roots(graph, roots, avoid_edges=frozenset({(a, b)})) \
+        if direction_known else set()
+    # 端点自己「失去上行」不算被切走：它已经写在断链结论里，
+    # 再列一遍会让人以为多了一台受害者。方向未知时不做这类判断。
+    cut_raw = set(before - after) if direction_known else set()
     cut = sorted(cut_raw - {a, b}, key=graph.name_of)
     lost_uplink = [graph.name_of(n) for n in (a, b) if n in cut_raw]
+    components_before = _component_view(graph)
+    components_after = _component_view(graph, avoid_edges=frozenset({(a, b)}))
 
-    confirmed = [{
-        "what": "两端直连中断",
-        "detail": f"{graph.name_of(a)}:{l.get('a_if', '?')} ↔ "
-                  f"{graph.name_of(b)}:{l.get('b_if', '?')}",
-        "evidence": l.get("evidence", ""),
-        "confidence": l.get("confidence", "high"),
-        "basis": "链路本身是实测发现，断链后两端不再直连是确定结论",
-    } for l in links]
+    confirmed = []
+    suspected = []
+    for link in links:
+        evidence = link.get("evidence", "unknown")
+        item = {
+            "what": "两端直连中断",
+            "detail": f"{graph.name_of(a)}:{link.get('a_if', '?')} ↔ "
+                      f"{graph.name_of(b)}:{link.get('b_if', '?')}",
+            "evidence": evidence,
+            "confidence": link.get("confidence", "low"),
+        }
+        if evidence in HIGH_CONFIDENCE_EVIDENCE and link.get("a_if") and link.get("b_if"):
+            item["basis"] = "LLDP/CDP 实测链路，断链后两端不再直连是确定结论"
+            confirmed.append(item)
+        else:
+            item["what"] = "链路记录对应的连接可能中断"
+            item["basis"] = "证据不是完整的 LLDP/CDP 端口对，只能作为待验证结论"
+            suspected.append(item)
 
-    suspected = [{
+    suspected.extend({
         "id": nid, "name": graph.name_of(nid),
         "reason": "断开该链路后与上行根不再连通",
         "basis": "连通性推理；未考虑 STP 收敛、路由重选等替代路径",
-    } for nid in cut]
+    } for nid in cut)
 
     unknown: list[dict] = []
     if not any(l.get("a_if") and l.get("b_if") for l in links):
@@ -279,6 +314,13 @@ def link_impact(a_device: str, b_device: str, session: str = "",
     if all(l.get("evidence") == "mac" for l in links):
         unknown.append({"what": "是否真的直连",
                         "reason": "该链路来自 MAC 推导，可能是共享网段而非点对点"})
+    if any(l.get("evidence") == "unknown" for l in links):
+        unknown.append({"what": "链路是否真实存在",
+                        "reason": "链路证据未知，不能按 LLDP 直连处理"})
+    if not direction_known:
+        unknown.append({"what": "上下游方向",
+                        "reason": "快照缺少完整父子方向证据，只能确认连通分量变化，"
+                                  "不能判断哪侧失去上行"})
 
     notes: list[str] = []
     if lost_uplink:
@@ -308,8 +350,13 @@ def link_impact(a_device: str, b_device: str, session: str = "",
         "subnets": _subnet_facts(graph, [a, b] + cut),
         "vlans": _vlan_facts(graph, [a, b] + cut),
         "cut_off": [graph.name_of(n) for n in cut],
+        "direction_status": direction["status"],
+        "components_before": components_before,
+        "components_after": components_after,
         "confidence": _worst(graph.facts.confidence_floor(),
-                             "high" if links and links[0].get("a_if") else "medium"),
+                             "high" if links and links[0].get("a_if")
+                             and links[0].get("evidence") in HIGH_CONFIDENCE_EVIDENCE
+                             else "medium"),
         "warnings": list(graph.facts.warnings),
         "basis": ["结论基于快照链路与连通性推理；"
                   "真实网络若存在冗余链路，影响可能更小"],
@@ -341,6 +388,10 @@ def summarize(result: dict) -> str:
             lines.append(f"……另有 {len(suspected) - 8} 台推测受影响")
     if result.get("cut_off"):
         lines.append("被切走：" + "、".join(result["cut_off"][:8]))
+    if result.get("direction_status") in {"direction_unknown", "partial"}:
+        after = result.get("components_after") or []
+        lines.append("方向未知；移除后连通分量：" +
+                     "；".join(" / ".join(c) for c in after))
     unknown = result.get("unknown") or []
     if unknown:
         lines.append("无法判断：" + "；".join(

@@ -206,18 +206,19 @@ class TopologyGraph:
         return self.path(a, b, avoid_nodes=avoid_nodes) is not None
 
     def articulation_points(self) -> list[dict]:
-        """单点故障设备：移除后连通分量变多（或把某部分从上行侧切走）。
+        """单点故障设备：移除后连通分量增加，并区分「分裂」与「失去上行」。
 
-        逐个移除节点重算分量（节点数是几十级，够用且比 Tarjan 好读）。
-
-        「被切走的是哪一侧」按**上行根**判定，不按分量大小：移除核心 SW1 后，
-        剩下的大分量是接入层、孤立的那个是出口 AR1——受害的显然是失去出口的
-        接入层，而不是 AR1。没有根可用时才退回「最大分量为主侧」。
+        连通分量是图论事实，任何时候都可以给；「哪一侧被切走」是方向性结论，
+        只有父子证据完整（``direction()['status'] == 'known'``）时才允许输出。
+        无方向证据时保留 ``split_components``，但 ``cut_off`` 必须为空，避免把
+        「断开后的另一侧」伪装成确定的下游受害者。
         """
         base = self.components()
         base_count = len(base)
         base_main = set(base[0]) if base else set()
-        all_roots = self.roots()
+        direction = self.direction()
+        direction_known = direction["status"] == "known"
+        all_roots = direction["roots"]
         out: list[dict] = []
         for nid in self.nodes:
             if self.degree(nid) == 0:
@@ -227,25 +228,28 @@ class TopologyGraph:
                 continue
             roots = [r for r in all_roots if r != nid]
             main_idx = 0
-            if roots:
+            if direction_known and roots:
                 for idx, comp in enumerate(after):
                     if set(comp) & set(roots):
                         main_idx = idx
                         break
             main = set(after[main_idx])
             cut = sorted({n for idx, comp in enumerate(after) if idx != main_idx
-                          for n in comp}, key=self.name_of)
-            lost_from_main = sorted(base_main - main - {nid}, key=self.name_of)
+                          for n in comp}, key=self.name_of) if direction_known else []
+            lost_from_main = sorted(base_main - main - {nid}, key=self.name_of) \
+                if direction_known else []
             out.append({
                 "id": nid,
                 "name": self.name_of(nid),
                 "parts": [len(c) for c in after],
+                "split_components": [[self.name_of(n) for n in comp] for comp in after],
+                "direction_status": direction["status"],
                 "cut_off": cut,
                 "cut_off_names": [self.name_of(n) for n in cut],
                 "lost_from_main": lost_from_main,
-                "severity": "high" if len(cut) >= 2 else "medium",
+                "severity": "high" if direction_known and len(cut) >= 2 else "medium",
             })
-        out.sort(key=lambda x: (-len(x["cut_off"]), x["name"]))
+        out.sort(key=lambda x: (-len(x["cut_off"]), -max(x["parts"] or [0]), x["name"]))
         return out
 
     # ------------------------------------------------------------ 依赖
@@ -268,13 +272,67 @@ class TopologyGraph:
         return sorted((c for c, p in self.facts.parents.items() if p == node_id),
                       key=self.name_of)
 
+    def direction(self) -> dict:
+        """拓扑方向状态，与连通分量分析分开。
+
+        ``parents`` 是唯一允许的方向证据。没有父子关系、父子成环、或某个连通
+        分量没有完整回溯到根的链路时，都不能伪造上下游方向。
+        """
+        details: list[dict] = []
+        for comp in self.components():
+            members = set(comp)
+            if len(comp) == 1:
+                details.append({"nodes": comp, "status": "isolated", "roots": [],
+                                "reason": "isolated_node"})
+                continue
+            parents = {child: parent for child, parent in self.facts.parents.items()
+                       if child in members and parent in members and child != parent}
+            roots = sorted((n for n in comp if n not in parents), key=self.name_of) \
+                if parents else []
+            if not parents:
+                status, reason = "direction_unknown", "no_parent_evidence"
+            elif not roots:
+                status, reason = "direction_unknown", "parent_cycle_or_no_root"
+            else:
+                covered: set[str] = set()
+                for node in comp:
+                    cur = node
+                    seen: set[str] = set()
+                    while cur in parents and cur not in seen:
+                        seen.add(cur)
+                        cur = parents[cur]
+                    if cur in roots:
+                        covered.add(node)
+                if len(covered) == len(comp):
+                    status, reason = "known", ""
+                else:
+                    status, reason = "partial", "incomplete_parent_coverage"
+            details.append({"nodes": comp, "status": status, "roots": roots,
+                            "reason": reason})
+
+        active = [d for d in details if d["status"] != "isolated"]
+        if not active:
+            status, reason = "direction_unknown", "no_connected_components"
+        elif any(d["status"] == "direction_unknown" for d in active):
+            status = "direction_unknown"
+            unknown_reasons = {d["reason"] for d in active
+                               if d["status"] == "direction_unknown"}
+            reason = unknown_reasons.pop() if len(unknown_reasons) == 1 \
+                else "one_or_more_components_without_direction"
+        elif any(d["status"] == "partial" for d in active):
+            status, reason = "partial", "one_or_more_components_with_incomplete_direction"
+        else:
+            status, reason = "known", ""
+        roots = sorted({r for d in details for r in d["roots"]}, key=self.name_of)
+        return {"status": status, "reason": reason, "roots": roots,
+                "components": details}
+
     def roots(self) -> list[str]:
-        """上行根集合：有邻居但没有 ``parent`` 的节点（通常是核心/出口）。"""
-        out = [n for n in self.nodes if self.degree(n) > 0
-               and n not in self.facts.parents]
-        if not out:
-            out = [n for n in self.nodes if self.degree(n) > 0]
-        return sorted(out, key=self.name_of)
+        """有父子证据支持的上行根；完全没有父子证据时返回空。"""
+        if not self.facts.parents:
+            return []
+        return sorted((n for n in self.nodes if self.degree(n) > 0
+                       and n not in self.facts.parents), key=self.name_of)
 
     def subnets_of(self, node_id: str) -> list[dict]:
         return [s for s in self.facts.subnets if s.get("device") == node_id]

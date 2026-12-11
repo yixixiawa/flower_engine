@@ -118,14 +118,35 @@ def validate(session: str = "", workspace_id: str | None = None,
                 "（可能是链路聚合/多条物理链路；冗余分析会按独立路径处理）",
                 entity="--".join(pair)))
 
-    # ---- 过期 ----
-    if facts.age_min is not None and facts.age_min > 24 * 60:
+    # ---- 时效 / 方向 / 证据质量 ----
+    if facts.age_min is None:
+        issues.append(_issue(
+            "freshness_unknown",
+            "快照时间未知，结论降为低置信；变更前应重新执行拓扑发现"))
+    elif facts.age_min > 24 * 60:
         issues.append(_issue(
             "stale_snapshot",
             f"快照约 {facts.age_min / 60:.1f} 小时前生成，结论降为低置信"))
 
+    direction = graph.direction()
+    if direction["status"] in {"direction_unknown", "partial"}:
+        issues.append(_issue(
+            "direction_unknown",
+            "快照缺少完整父子方向证据；可分析连通分量，但不能给出确定性的上下游结论"))
+
+    for edge in facts.edges:
+        if edge.get("evidence") == "unknown":
+            issues.append(_issue(
+                "unknown_link_evidence",
+                f"{graph.name_of(edge['a'])} ↔ {graph.name_of(edge['b'])} 缺少链路证据，"
+                "按未知来源/低置信处理，不能视为 LLDP 直连",
+                entity=f"{edge['a']}--{edge['b']}"))
+
     blocking = [i for i in issues if i["severity"] == "blocking"]
     report["ok"] = not blocking
+    report["confidence"] = facts.confidence_floor()
+    report["freshness"] = facts.freshness()
+    report["direction_status"] = direction["status"]
     evidence: dict[str, int] = {}
     for edge in facts.edges:
         evidence[edge.get("evidence", "?")] = evidence.get(edge.get("evidence", "?"), 0) + 1

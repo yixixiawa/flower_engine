@@ -15,7 +15,8 @@ def test_device_impact_splits_confirmed_and_suspected(make_facts, lab_triangle):
     assert all(c["confidence"] == "high" for c in result["confirmed"])
     # PC9 只能靠「移除后失去上行」推出来，属于推测
     assert "PC9" in _names(result["suspected"])
-    assert result["confidence"] == "high"
+    # 快照含一条 MAC 推导链路：局部 LLDP 结论仍可高置信，但整体必须取最低证据。
+    assert result["confidence"] == "medium"
     assert set(result["cut_off"]) == {"PC9", "SW2", "SW3"}
 
 
@@ -99,3 +100,47 @@ def test_summarize_keeps_three_buckets(make_facts, lab_triangle):
     text = ti.summarize(ti.device_impact("SW1", facts=facts))
     assert "已确认" in text and "推测" in text
     assert "置信度" in text
+
+
+def _no_direction_chain(make_facts):
+    return make_facts("i-no-direction", {
+        "devices": ["A", "B", "C"], "parents": {}, "levels": {}, "roles": {},
+        "links": [
+            {"a_device": "A", "a_interface": "GE1", "b_device": "B",
+             "b_interface": "GE1", "evidence": "lldp", "confidence": "high"},
+            {"a_device": "B", "a_interface": "GE2", "b_device": "C",
+             "b_interface": "GE1", "evidence": "lldp", "confidence": "high"},
+        ],
+        "results": [{"name": n, "ok": True, "sysname": n, "model": "S5700",
+                     "version": "", "raw": {}} for n in ("A", "B", "C")],
+    })
+
+
+def test_device_impact_without_direction_only_reports_components(make_facts):
+    result = ti.device_impact("B", facts=_no_direction_chain(make_facts))
+    assert result["direction_status"] == "direction_unknown"
+    assert result["cut_off"] == []
+    assert result["components_after"] == [["A"], ["C"]]
+    assert any(u["what"] == "上下游方向" for u in result["unknown"])
+    assert not any("失去上行" in s["reason"] for s in result["suspected"])
+    assert "方向未知" in ti.summarize(result)
+
+
+def test_link_impact_without_direction_only_reports_components(make_facts):
+    result = ti.link_impact("A", "B", facts=_no_direction_chain(make_facts))
+    assert result["direction_status"] == "direction_unknown"
+    assert result["cut_off"] == []
+    # 断开 A-B 后 A 孤立，B-C 仍相连；这是图论事实，与上下游方向无关。
+    assert result["components_after"] == [["B", "C"], ["A"]]
+    assert any(u["what"] == "上下游方向" for u in result["unknown"])
+
+
+def test_unknown_evidence_link_is_not_confirmed_direct(make_facts, lab_triangle):
+    lab_triangle["links"] = [{"a_device": "AR1", "a_interface": "GE0/0/0",
+                              "b_device": "SW1", "b_interface": "GE0/0/24"}]
+    facts = make_facts("i-unknown-evidence", lab_triangle)
+    result = ti.link_impact("AR1", "SW1", facts=facts)
+    assert result["confirmed"] == []
+    assert result["suspected"]
+    assert result["confidence"] == "low"
+    assert any(u["what"] == "链路是否真实存在" for u in result["unknown"])

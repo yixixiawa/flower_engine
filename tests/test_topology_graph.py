@@ -140,3 +140,80 @@ def test_dependency_chain_is_cycle_safe():
     facts.parents = {"A": "B", "B": "A"}
     graph = TopologyGraph(facts)
     assert graph.dependency_chain("A") == ["B"]
+
+
+def test_chain_without_parents_has_no_fabricated_roots(make_graph):
+    spec = _spec(["A", "B", "C"],
+                 [("A", "B", "GE1", "GE1", "lldp"),
+                  ("B", "C", "GE2", "GE1", "lldp")])
+    graph = make_graph("g-no-direction-chain", spec)
+    assert graph.roots() == []
+    assert graph.direction()["status"] == "direction_unknown"
+    assert graph.direction()["reason"] == "no_parent_evidence"
+    assert graph.components(avoid_nodes=frozenset({"B"})) == [["A"], ["C"]]
+
+
+def test_ring_without_parents_has_no_fabricated_roots(make_graph):
+    spec = _spec(["A", "B", "C"],
+                 [("A", "B", "GE1", "GE1", "lldp"),
+                  ("B", "C", "GE2", "GE1", "lldp"),
+                  ("C", "A", "GE3", "GE2", "lldp")])
+    graph = make_graph("g-no-direction-ring", spec)
+    assert graph.roots() == []
+    assert graph.direction()["status"] == "direction_unknown"
+    assert graph.articulation_points() == []
+
+
+def test_articulation_without_direction_reports_components_not_cut_off(make_graph):
+    spec = _spec(["A", "B", "C"],
+                 [("A", "B", "GE1", "GE1", "lldp"),
+                  ("B", "C", "GE2", "GE1", "lldp")])
+    graph = make_graph("g-no-direction-art", spec)
+    point = graph.articulation_points()[0]
+    assert point["name"] == "B"
+    assert point["direction_status"] == "direction_unknown"
+    assert point["split_components"] == [["A"], ["C"]]
+    assert point["cut_off"] == []
+    assert point["cut_off_names"] == []
+
+
+def test_parent_cycle_is_direction_unknown(make_graph):
+    spec = _spec(["A", "B", "C"],
+                 [("A", "B", "GE1", "GE1", "lldp"),
+                  ("B", "C", "GE2", "GE1", "lldp")],
+                 parents={"A": "B", "B": "C", "C": "A"})
+    graph = make_graph("g-parent-cycle", spec)
+    assert graph.roots() == []
+    assert graph.direction()["status"] == "direction_unknown"
+    assert graph.direction()["reason"] == "parent_cycle_or_no_root"
+
+
+def test_random_graph_component_partition_properties():
+    """固定种子随机图：删点后的分量必须是无重复、无交叉的完整划分。"""
+    import random
+
+    from core.topology_facts import TopoFacts
+
+    for seed in range(40):
+        rng = random.Random(seed)
+        count = rng.randint(1, 12)
+        ids = [f"N{i}" for i in range(count)]
+        facts = TopoFacts()
+        facts.nodes = {n: {"id": n, "name": n} for n in ids}
+        facts.edges = []
+        for i in range(count):
+            for j in range(i + 1, count):
+                if rng.random() < 0.22:
+                    facts.edges.append({"a": ids[i], "b": ids[j],
+                                        "a_if": "p", "b_if": "p",
+                                        "evidence": "lldp", "confidence": "high"})
+        graph = TopologyGraph(facts)
+        removed = rng.choice(ids)
+        comps = graph.components(avoid_nodes=frozenset({removed}))
+        flat = [n for comp in comps for n in comp]
+        assert len(flat) == len(set(flat)) == count - 1
+        assert set(flat) == set(ids) - {removed}
+        for comp in comps:
+            for node in comp[1:]:
+                assert graph.path(comp[0], node,
+                                  avoid_nodes=frozenset({removed})) is not None

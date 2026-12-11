@@ -99,3 +99,28 @@ def test_empty_snapshot_is_blocking(make_facts):
     report = tv.validate(facts=facts)
     assert report["ok"] is False
     assert "no_nodes" in _codes(report)
+
+
+def test_unknown_link_evidence_is_reported(make_facts, lab_triangle):
+    lab_triangle["links"] = [{"a_device": "AR1", "a_interface": "GE0/0/0",
+                              "b_device": "SW1", "b_interface": "GE0/0/24"}]
+    report = tv.validate(facts=make_facts("v-unknown-evidence", lab_triangle))
+    assert "unknown_link_evidence" in _codes(report)
+    assert report["confidence"] == "low"
+
+
+def test_unknown_age_is_reported_and_low_confidence(make_facts, lab_triangle):
+    facts = make_facts("v-no-age", lab_triangle)
+    facts.age_min = None
+    report = tv.validate(facts=facts)
+    assert "freshness_unknown" in _codes(report)
+    assert report["freshness"] == "unknown"
+    assert report["confidence"] == "low"
+
+
+def test_missing_direction_is_reported_without_blocking(make_facts, lab_triangle):
+    lab_triangle["parents"] = {}
+    report = tv.validate(facts=make_facts("v-no-direction", lab_triangle))
+    assert "direction_unknown" in _codes(report)
+    assert report["direction_status"] == "direction_unknown"
+    assert report["ok"] is True
