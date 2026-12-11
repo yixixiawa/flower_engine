@@ -126,6 +126,7 @@ hiddenimports = [
     "core.workflow_risk",         # Phase 9 风险分级与放行裁决
     "core.workflow_approval",     # Phase 9 一次性审批凭据（跨进程）
     "core.workflow_engine",       # Phase 9 执行引擎
+    "core.workflow_execution",    # P11-02 执行状态/协作取消句柄
     "core.workflow_actions",      # Phase 9 巡检动作（MCP 子进程内函数内 import）
     "core.workflow_patrol",       # Phase 9 只读巡检流程
     "core.workflow_report",       # Phase 9 巡检报告

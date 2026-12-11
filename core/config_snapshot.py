@@ -106,12 +106,14 @@ class ConfigRepository:
              session_id: str = "", kind: str = "running", source: str = "",
              trigger: str = "manual", operator: str = "",
              metadata: dict | None = None, collected_at: str = "",
-             retention: int = DEFAULT_RETENTION) -> dict:
+             retention: int = DEFAULT_RETENTION, before_write=None) -> dict:
         """保存一份快照并返回完整记录（含 content）。
 
         空配置直接拒绝：登录失败时 ``exec_command`` 可能返回空串，
         若把它存成快照，后续 Diff 会显示「配置被清空」，属于伪造证据。
         """
+        if before_write is not None:
+            before_write()
         if not isinstance(device, dict):
             raise ConfigStorageError("设备信息缺失，无法保存配置快照")
         text = str(content or "")
@@ -151,16 +153,20 @@ class ConfigRepository:
         }
 
         path = self.device_dir(ws, device_id) / f"{_stamp(when)}-{snapshot_id[:16]}.json"
-        self._write(path, record, ws, device_id)
+        self._write(path, record, ws, device_id, before_write=before_write)
         if retention and retention > 0:
             self.delete_expired(workspace_id=ws, device_id=device_id,
                                 kind=record["kind"], keep=int(retention))
         return record
 
-    def _write(self, path: Path, record: dict, ws: str, device_id: str) -> None:
+    def _write(self, path: Path, record: dict, ws: str, device_id: str,
+               *, before_write=None) -> None:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             with _LOCK, file_lock(path.parent / ".config.lock"):
+                # 锁内再检一次：等待锁期间超时的任务不能在拿到锁后补写。
+                if before_write is not None:
+                    before_write()
                 tmp = path.with_suffix(".tmp")
                 tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2),
                                encoding="utf-8")

@@ -1,0 +1,260 @@
+"""P11-02：工作流超时、协作取消、异常恢复与迟到写入保护。"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from core import config_collect, config_snapshot, workflow_risk
+from core.request_context import RequestContext
+from core.workflow_engine import WorkflowEngine
+from core.workflow_types import (
+    CANCELLED, FAILED, OK, SKIPPED, TIMEOUT, WF_CANCELLED, WF_FAILED, WF_PARTIAL,
+    WorkflowSpec, WorkflowStep,
+)
+
+
+@pytest.fixture(autouse=True)
+def _restore_effects():
+    old = dict(workflow_risk.ACTION_EFFECTS)
+    yield
+    workflow_risk.ACTION_EFFECTS.clear()
+    workflow_risk.ACTION_EFFECTS.update(old)
+
+
+def _engine(**handlers):
+    eng = WorkflowEngine()
+    for name, fn in handlers.items():
+        eng.register(name, fn)
+        if name not in workflow_risk.ACTION_EFFECTS:
+            workflow_risk.register_effect(name, "read", "P11-02 测试只读动作")
+    return eng
+
+
+def _ctx():
+    return RequestContext.create(session="p11-sid", workspace_id="p11-ws")
+
+
+def _spec(*steps, timeout=5.0):
+    return WorkflowSpec(name="恢复测试", workspace_id="p11-ws", session_id="p11-sid",
+                        timeout=timeout, steps=list(steps))
+
+
+def test_timeout_still_runs_report_and_records_uncooperative_task():
+    release = threading.Event()
+    entered = threading.Event()
+
+    def hang(ctx):
+        entered.set()
+        release.wait(2)
+        return {"late": True}
+
+    def report(ctx):
+        return {"report_path": "draft.md"}
+
+    eng = _engine(hang=hang, report=report)
+    spec = _spec(WorkflowStep("slow", "hang", timeout=0.03),
+                 WorkflowStep("report", "report", depends_on=("slow",),
+                              run_on_skipped=True))
+    t0 = time.monotonic()
+    res = eng.run(spec, context=_ctx())
+    assert time.monotonic() - t0 < 0.5
+    assert entered.is_set()
+    row = res.step("slow")
+    assert row.status == TIMEOUT
+    assert row.execution_state == "termination_requested"
+    assert row.termination_requested is True
+    assert row.termination_confirmed is False
+    assert row.output == {}
+    assert res.step("report").status == OK
+    assert res.report_path == "draft.md"
+    release.set()
+    deadline = time.monotonic() + 1.0
+    while not row.termination_confirmed and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert row.execution_state == "finished"
+    assert row.termination_confirmed is True
+    assert row.late_result_discarded is True
+
+
+def test_cooperative_timeout_confirms_termination_and_discards_late_success():
+    def slow(ctx):
+        while not ctx.cancelled():
+            time.sleep(0.005)
+        # 即使动作忽略取消并返回成功，引擎也不能把它当成功。
+        return {"late": True}
+
+    res = _engine(slow=slow).run(
+        _spec(WorkflowStep("s", "slow", timeout=0.04)), context=_ctx())
+    row = res.step("s")
+    assert row.status == TIMEOUT
+    assert row.execution_state == "finished"
+    assert row.termination_confirmed is True
+    assert row.late_result_discarded is True
+    assert row.output == {}
+
+
+def test_cancel_is_distinct_from_timeout_and_report_still_runs():
+    ctx = _ctx()
+    started = threading.Event()
+
+    def slow(step_ctx):
+        started.set()
+        while not step_ctx.cancelled():
+            time.sleep(0.005)
+        from core.workflow_execution import WorkflowCancelled
+        raise WorkflowCancelled("协作退出")
+
+    spec = _spec(WorkflowStep("s", "slow", timeout=2),
+                 WorkflowStep("r", "report", depends_on=("s",), run_on_skipped=True))
+    timer = threading.Timer(0.08, ctx.cancel)
+    timer.start()
+    res = _engine(slow=slow).run(spec, context=ctx)
+    timer.join()
+    assert started.is_set()
+    assert res.status == WF_CANCELLED
+    assert res.cancelled is True
+    assert res.step("s").status == CANCELLED
+    assert res.step("s").timeout_scope == ""
+    assert res.step("s").execution_state == "finished"
+    assert res.step("r").status == FAILED  # 中止后仍尝试报告，但缺处理函数必须如实失败
+
+
+def test_workflow_deadline_does_not_skip_final_report():
+    def slow(ctx):
+        time.sleep(0.2)
+        return {}
+
+    def report(ctx):
+        return {"report_path": "deadline.md"}
+
+    res = _engine(slow=slow, report=report).run(
+        _spec(WorkflowStep("s", "slow", timeout=1),
+              WorkflowStep("r", "report", depends_on=("s",), run_on_skipped=True),
+              WorkflowStep("tail", "slow"), timeout=0.04), context=_ctx())
+    assert res.step("s").status == TIMEOUT
+    assert res.step("s").timeout_scope == "workflow"
+    assert res.step("tail").status == SKIPPED
+    assert res.step("r").status == OK
+
+
+def test_non_report_run_on_skipped_cannot_execute_after_abort():
+    called = []
+
+    def fail(ctx):
+        raise RuntimeError("失败")
+
+    def write_like(ctx):
+        called.append(True)
+        return {}
+
+    res = _engine(fail=fail, write_like=write_like).run(
+        _spec(WorkflowStep("f", "fail"),
+              WorkflowStep("w", "write_like", depends_on=("f",),
+                           run_on_skipped=True)), context=_ctx())
+    assert res.step("w").status == SKIPPED
+    assert called == []
+
+
+def test_timeout_does_not_block_unrelated_workflow():
+    release = threading.Event()
+
+    def hang(ctx):
+        release.wait(2)
+        return {}
+
+    eng = _engine(hang=hang, quick=lambda ctx: {"ok": True})
+    eng.run(_spec(WorkflowStep("s", "hang", timeout=0.03)), context=_ctx())
+    t0 = time.monotonic()
+    other = eng.run(_spec(WorkflowStep("q", "quick")), context=_ctx())
+    assert time.monotonic() - t0 < 0.3
+    assert other.status == "ok"
+    release.set()
+
+
+def test_orchestration_exception_is_recorded_and_report_runs(monkeypatch):
+    original = workflow_risk.assess
+
+    def broken(action, params):
+        if action == "boom":
+            raise RuntimeError("风险表损坏")
+        return original(action, params)
+
+    monkeypatch.setattr(workflow_risk, "assess", broken)
+    res = _engine(boom=lambda c: {}, report=lambda c: {}).run(
+        _spec(WorkflowStep("b", "boom"),
+              WorkflowStep("r", "report", depends_on=("b",), run_on_skipped=True)),
+        context=_ctx())
+    assert res.step("b").status == FAILED
+    assert "风险表损坏" in res.step("b").error
+    assert res.step("r").status == OK
+    assert res.status == WF_FAILED
+
+
+def test_snapshot_save_guard_blocks_late_write(tmp_path, monkeypatch):
+    monkeypatch.setattr(config_snapshot, "ROOT", tmp_path)
+    repo = config_snapshot.ConfigRepository()
+    device = {"key": "ws::dev", "name": "SW1", "vendor": "huawei"}
+    cancelled = threading.Event()
+
+    def guard():
+        if cancelled.is_set():
+            raise RuntimeError("已取消")
+
+    record = repo.save(device, "sysname SW1", workspace_id="ws", session_id="sid",
+                       before_write=guard)
+    assert record["snapshot_id"]
+    cancelled.set()
+    with pytest.raises(RuntimeError, match="已取消"):
+        repo.save(device, "sysname SW2", workspace_id="ws", session_id="sid",
+                  before_write=guard)
+    assert len(repo.list_versions(device["key"], workspace_id="ws")) == 1
+
+
+def test_collect_and_save_checks_cancellation_before_open(monkeypatch, tmp_path):
+    from core.workflow_execution import WorkflowCancelled
+
+    opened = []
+
+    def forbidden(*args, **kwargs):
+        opened.append(True)
+        raise AssertionError("取消后不应连接设备")
+
+    monkeypatch.setattr(config_collect, "_open", forbidden)
+    with pytest.raises(WorkflowCancelled):
+        config_collect.collect_and_save(
+            object(), {"key": "k", "host": "h"}, workspace_id="ws",
+            before_save=lambda: (_ for _ in ()).throw(WorkflowCancelled("停")))
+    assert opened == []
+
+
+def test_final_report_json_has_terminal_status_and_execution_state(tmp_path, monkeypatch):
+    from core import workflow_report
+
+    monkeypatch.setattr(workflow_report, "ROOT", tmp_path)
+
+    def hang(ctx):
+        threading.Event().wait(1)
+        return {}
+
+    from core import workflow_report
+
+    def report(ctx):
+        draft = workflow_report.build(ctx.spec, results=ctx.results, context=ctx.context,
+                                      pending=(ctx.step.step_id,))
+        md = workflow_report.write(draft)
+        workflow_report.write_json(draft, path=md.with_suffix(".json"))
+        return {"report_path": str(md)}
+
+    res = _engine(hang=hang, report=report).run(
+        _spec(WorkflowStep("s", "hang", timeout=0.03),
+              WorkflowStep("r", "report", depends_on=("s",), run_on_skipped=True)),
+        context=_ctx())
+    data = json.loads(Path(res.report_path).with_suffix(".json").read_text(encoding="utf-8"))
+    assert data["status"] == res.status
+    assert data["steps"][0]["status"] == TIMEOUT
+    assert data["steps"][0]["termination_confirmed"] is False
+    assert data["steps"][1]["status"] == OK

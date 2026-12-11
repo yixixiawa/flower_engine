@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from core import command_guard, config_audit, config_diff, config_snapshot, config_collect
 from core.workflow_types import StepBlocked, StepFailed, StepSkipped
+from core.workflow_execution import WorkflowCancelled
 
 #: 基础信息采集用命令（与配置采集同厂商分派，复用同一张表）。
 VERSION_COMMANDS = config_collect.VERSION_COMMANDS
@@ -158,11 +159,13 @@ def action_device_facts(ctx) -> dict:
     rows: list[dict] = []
     failures: list[dict] = []
     for dev in online:
+        ctx.ensure_active()
         vendor = config_collect.vendor_of(dev)
         command = VERSION_COMMANDS.get(vendor, VERSION_COMMANDS["huawei"])
         try:
-            text = _read_only(dev, command)
-        except StepBlocked:
+            text = _read_only(dev, command,
+                              timeout=min(READ_TIMEOUT, ctx.remaining_seconds()))
+        except (StepBlocked, WorkflowCancelled):
             raise
         except Exception as e:  # noqa: BLE001  单台失败只记录
             failures.append({"key": dev.get("key", ""), "device": _label(dev),
@@ -194,12 +197,17 @@ def action_config_collect(ctx) -> dict:
     snapshots: list[dict] = []
     failures: list[dict] = []
     for dev in devices:
+        ctx.ensure_active()
         try:
             record = config_collect.collect_and_save(
                 repo, dev, workspace_id=ctx.workspace_id,
                 session_id=ctx.session_id, kind=str(ctx.params.get("kind") or "running"),
-                timeout=float(ctx.params.get("timeout") or 30.0),
-                trigger="workflow", operator=operator)
+                timeout=min(float(ctx.params.get("timeout") or 30.0),
+                            ctx.remaining_seconds()),
+                trigger="workflow", operator=operator,
+                before_save=ctx.ensure_active)
+        except WorkflowCancelled:
+            raise
         except Exception as e:  # noqa: BLE001  单台失败只记录
             failures.append({"key": dev.get("key", ""), "device": _label(dev),
                              "error": f"{type(e).__name__}: {e}"[:200]})
@@ -346,6 +354,7 @@ def action_report(ctx) -> dict:
     report = workflow_report.build(ctx.spec, results=ctx.results,
                                    context=ctx.context,
                                    pending=(ctx.step.step_id,))
+    ctx.ensure_active()
     md = workflow_report.write(report)
     js = workflow_report.write_json(report, path=md.with_suffix(".json"))
     return {"report_path": str(md), "report_json": str(js),

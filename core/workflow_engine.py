@@ -20,21 +20,24 @@
 为什么不用 asyncio
 ------------------
 现有设备通道（Telnet/串口）是阻塞 IO，MCP 工具也是同步函数。为了不引入
-第二套并发模型，这里用单线程顺序执行 + 线程池等待实现超时；取消靠
-``RequestContext`` 的事件，不靠强杀线程（Python 没有安全的强杀）。
+第二套并发模型，这里用顺序编排 + 每次尝试独立守护线程实现超时；取消靠
+``RequestContext`` 与 :class:`core.workflow_execution.ExecutionHandle` 的事件，
+不靠强杀线程（Python 没有安全的强杀）。超时后未退出的线程会被明确标记，
+其迟到结果不被采纳；配置落盘另有锁内取消检查。
 
 无 Qt 依赖。
 """
 from __future__ import annotations
 
+import threading
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 from typing import Callable
 
 from core import workflow_approval, workflow_risk
 from core.request_context import RequestContext
+from core.workflow_execution import ExecutionHandle, WorkflowCancelled
 from core.workflow_types import (
     BLOCKED,
     CANCELLED,
@@ -66,10 +69,6 @@ from core.workflow_types import (
 Handler = Callable[["StepContext"], dict]
 
 
-class WorkflowCancelled(RuntimeError):
-    """执行过程中被取消（内部使用）。"""
-
-
 @dataclass
 class StepContext:
     """处理函数能看到的全部信息（不再自行读取任何全局会话）。"""
@@ -80,6 +79,9 @@ class StepContext:
     attempt: int = 1
     results: list[StepResult] = field(default_factory=list)
     _cancel: Callable[[], bool] | None = None
+    _execution: ExecutionHandle | None = None
+    _allow_cancel: bool = True
+    _execution_deadline: float = float("inf")
 
     @property
     def workflow_id(self) -> str:
@@ -107,9 +109,27 @@ class StepContext:
         return dict(row.output or {}) if row is not None else {}
 
     def cancelled(self) -> bool:
+        if not self._allow_cancel:
+            return False
+        if self._execution is not None and self._execution.cancel_requested:
+            return True
         if self._cancel is not None and self._cancel():
             return True
         return self.context.cancelled()
+
+    def ensure_active(self) -> None:
+        """动作内协作取消检查点；报告步骤可在取消后运行。"""
+        if self.cancelled():
+            raise WorkflowCancelled("请求已取消")
+
+    def remaining_seconds(self) -> float:
+        """本次尝试剩余预算；动作可据此收紧底层 IO 超时。"""
+        if self._execution is None:
+            return 60.0
+        return max(0.01, self._execution_deadline - time.monotonic())
+
+    def check_cancelled(self) -> None:
+        self.ensure_active()
 
 
 class WorkflowEngine:
@@ -162,7 +182,7 @@ class WorkflowEngine:
             metadata={"lab_mode": bool(spec.lab_mode), "steps": len(spec.steps)},
         )
         result.started_at = _now()
-        t0 = time.time()
+        t0 = time.monotonic()
         deadline = t0 + float(spec.timeout or 0 or 1e9)
 
         # 结果按定义顺序预置，保证报告里步骤顺序稳定（哪怕没执行也要出现）
@@ -171,36 +191,42 @@ class WorkflowEngine:
                         for s in spec.steps]
         abort_reason = ""
         order = spec.order()
-
-        # 不用 with：超时的处理函数可能卡在阻塞 IO 上，shutdown(wait=True) 会把
-        # 取消/超时一起拖住。这里显式 shutdown(wait=False)，让调用方先拿到结论。
-        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="workflow")
+        report_rows: list[StepResult] = []
         try:
             for step_id in order:
                 step = spec.step(step_id)
                 row = result.step(step_id)
                 assert step is not None and row is not None
+                # 只有显式的 report 动作可在中止后收尾；不能借 run_on_skipped
+                # 把配置写入类动作塞进失败/取消后的执行窗口。
+                final_report = bool(step.run_on_skipped and step.action == "report")
 
+                # P0-04：中止后只放行明确声明 run_on_skipped 的最终报告步骤。
                 if abort_reason:
-                    row.note = abort_reason
-                    row.finish(SKIPPED)
-                    continue
-                if context.cancelled():
+                    if not final_report:
+                        row.note = abort_reason
+                        if context.cancelled():
+                            result.cancelled = True
+                            row.finish(CANCELLED)
+                        else:
+                            row.finish(SKIPPED)
+                        continue
+                    row.note = "工作流已中止，仍生成收尾报告：" + abort_reason
+                if context.cancelled() and not final_report:
                     result.cancelled = True
                     row.note = "请求已取消"
                     row.finish(CANCELLED)
                     continue
-                if time.time() >= deadline:
+                if time.monotonic() >= deadline and not final_report:
                     abort_reason = f"工作流整体超时（{spec.timeout}s）"
                     row.note = abort_reason
+                    row.timeout_scope = "workflow"
                     row.finish(SKIPPED)
                     continue
 
-                # 依赖：只有全部前置「成功」才执行；否则明确记为未执行
                 unmet = [d for d in step.depends_on
                          if (result.step(d) or StepResult(d)).status != OK]
-                # 报告类步骤例外：前置没跑成也要出报告，把缺哪一步写清楚
-                if unmet and step.run_on_skipped:
+                if unmet and final_report:
                     row.note = "前置步骤未成功，仍按要求生成报告：" + "、".join(unmet)
                     unmet = []
                 if unmet:
@@ -208,44 +234,54 @@ class WorkflowEngine:
                     row.finish(SKIPPED)
                     continue
 
-                outcome, reason = self._run_step(
-                    spec, step, row, result, pool, context,
-                    approvals.get(step_id, ""), deadline, on_event)
+                try:
+                    outcome, reason = self._run_step(
+                        spec, step, row, result, context,
+                        approvals.get(step_id, ""), deadline, on_event,
+                        allow_cancel=not final_report)
+                except Exception as e:  # noqa: BLE001  安全/编排异常也必须落步骤记录
+                    row.finish(FAILED, error=f"工作流编排异常：{type(e).__name__}: {e}")
+                    row.error_kind = type(e).__name__
+                    outcome, reason = "failed", row.error
+                if final_report:
+                    report_rows.append(row)
                 if outcome == "blocked":
                     abort_reason = reason
-                    result.status = WF_BLOCKED
+                    if not result.cancelled:
+                        result.status = WF_BLOCKED
                 elif outcome == "failed" and step.on_failure == "abort":
                     abort_reason = reason
-                    result.status = WF_FAILED
+                    if not result.cancelled:
+                        result.status = WF_FAILED
                 elif outcome == "cancelled":
                     result.cancelled = True
                     abort_reason = "请求已取消"
                     result.status = WF_CANCELLED
 
         finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+            if own_context:
+                context.release()
 
         # ---------------------------------------------------------- 收尾
-        result.elapsed = round(time.time() - t0, 3)
+        result.elapsed = round(time.monotonic() - t0, 3)
         result.finished_at = _now()
         if result.status not in (WF_BLOCKED, WF_FAILED, WF_CANCELLED):
             result.status = self._final_status(result)
         result.facts = {r.step_id: dict(r.output or {}) for r in result.steps
                         if r.status == OK}
         result.report_path = next(
-            (str(r.output.get("report_path")) for r in result.steps
+            (str(r.output.get("report_path")) for r in report_rows
              if r.status == OK and (r.output or {}).get("report_path")), "")
         if abort_reason and not result.error:
             result.error = abort_reason
-        if own_context:
-            context.release()
+        # 报告步骤此前看到的是 running 草稿；终态确定后用完整结果覆盖一次。
+        self._finalize_report(result, report_rows, context, spec)
         return result
 
     # ------------------------------------------------------------ 单步
     def _run_step(self, spec: WorkflowSpec, step, row: StepResult,
-                  result: WorkflowResult, pool: ThreadPoolExecutor,
-                  context: RequestContext, token: str, deadline: float,
-                  on_event) -> tuple[str, str]:
+                  result: WorkflowResult, context: RequestContext, token: str,
+                  deadline: float, on_event, *, allow_cancel: bool = True) -> tuple[str, str]:
         """执行一个步骤。返回 ``(outcome, reason)``，outcome ∈ ok/failed/blocked/cancelled。"""
         assessment = workflow_risk.assess(step.action, step.params)
         row.risk = assessment.level
@@ -284,80 +320,182 @@ class WorkflowEngine:
         attempts = max(1, attempts)
         retry_on = [str(x) for x in (spec.retry_policy or {}).get("retry_on") or []]
         row.status = RUNNING
+        row.execution_state = "waiting"
         row.started_at = _now()
-        started = time.time()
+        started = time.monotonic()
         handler = self._handlers.get(step.action)
 
         if handler is None:
             row.finish(FAILED, error=f"未注册动作 {step.action!r} 的处理函数")
             row.error_kind = "NoHandler"
+            row.execution_state = "finished"
+            row.termination_confirmed = True
             self._emit(on_event, result, row, "failed")
             return "failed", row.error
 
         last_kind = ""
         for attempt in range(1, attempts + 1):
-            if context.cancelled():
+            if context.cancelled() and not allow_cancel:
                 row.finish(CANCELLED, error="请求已取消")
                 self._emit(on_event, result, row, "cancelled")
                 return "cancelled", row.error
-            remaining = max(0.1, deadline - time.time())
+            remaining = max(0.001, deadline - time.monotonic())
             budget = min(float(step.timeout or 60.0), remaining)
             row.attempts = attempt
+            execution = ExecutionHandle()
+            attempt_deadline = time.monotonic() + budget
             ctx = StepContext(context=context, spec=spec, step=step,
-                              attempt=attempt, results=list(result.steps))
-            future = pool.submit(self._invoke, handler, ctx)
-            try:
-                output = future.result(timeout=budget)
-            except FutureTimeout:
-                future.cancel()
-                row.elapsed = round(time.time() - started, 3)
-                row.finish(
-                    TIMEOUT,
-                    error=f"步骤超时（{budget:.1f}s）：{step.action}")
-                row.error_kind = "Timeout"
-                self._emit(on_event, result, row, "timeout")
-                return "failed", row.error
-            except StepSkipped as e:
-                row.note = str(e) or "步骤主动跳过"
-                row.elapsed = round(time.time() - started, 3)
-                row.finish(SKIPPED)
-                self._emit(on_event, result, row, "skipped")
-                return "ok", row.note
-            except StepBlocked as e:
-                row.elapsed = round(time.time() - started, 3)
-                row.finish(BLOCKED, error=str(e))
-                row.error_kind = "Blocked"
-                self._emit(on_event, result, row, "blocked")
-                return "blocked", f"步骤 {step.step_id} 被拦截：{e}"
-            except StepFailed as e:
-                last_kind = "StepFailed"
-                row.error = str(e)
+                              attempt=attempt, results=list(result.steps),
+                              _execution=execution, _allow_cancel=allow_cancel,
+                              _execution_deadline=attempt_deadline)
+            # 每次尝试独立守护线程；超时的旧尝试不会占住后续步骤的队列。
+            worker = threading.Thread(target=self._execute_attempt,
+                                      args=(handler, ctx, execution),
+                                      name=f"workflow-{spec.workflow_id[:8]}-{step.step_id}",
+                                      daemon=True)
+            execution.start()
+            worker.start()
+            while not execution.done_event.wait(0.02):
+                if context.cancelled() and allow_cancel:
+                    execution.request_cancel("请求已取消")
+                if time.monotonic() >= attempt_deadline and not execution.cancel_requested:
+                    execution.request_cancel(
+                        "工作流整体超时" if budget >= remaining else "步骤执行超时")
+                if execution.cancel_requested:
+                    # 给协作取消一个很短的退出窗口；仍不退出就立即返回，不等待 IO。
+                    grace_end = time.monotonic() + 0.05
+                    while not execution.done_event.is_set() and time.monotonic() < grace_end:
+                        execution.done_event.wait(0.005)
+                    break
+            if execution.cancel_requested and not execution.done_event.is_set():
+                # 已请求退出但仍在阻塞：如实记录，不声称「真正终止」。
+                row.elapsed = round(time.monotonic() - started, 3)
+                row.termination_requested = True
+                row.termination_confirmed = False
+                row.execution_state = execution.state
+                row.cancel_reason = execution.cancel_reason
+                cancelled = context.cancelled() and allow_cancel
+                row.timeout_scope = "" if cancelled else (
+                    "workflow" if budget >= remaining else "step")
+                row.finish(CANCELLED if cancelled else TIMEOUT,
+                           error=execution.cancel_reason)
+                row.error_kind = "Cancelled" if cancelled else "Timeout"
+                self._emit(on_event, result, row, row.status)
+                threading.Thread(target=self._watch_late_exit, args=(row, execution),
+                                 name="workflow-exit-watch", daemon=True).start()
+                return ("cancelled" if cancelled else "failed"), row.error
+
+            # 到这里线程已退出；取消/超时后迟到的成功输出一律丢弃。
+            row.execution_state = "finished"
+            row.termination_confirmed = True
+            error = execution.error
+            if error is not None:
+                if isinstance(error, WorkflowCancelled):
+                    row.cancel_reason = str(error)
+                    cancelled = context.cancelled() and allow_cancel
+                    row.finish(CANCELLED if cancelled else TIMEOUT,
+                               error=str(error) or "执行已取消")
+                    row.error_kind = "Cancelled" if cancelled else "Timeout"
+                    row.timeout_scope = "" if cancelled else (
+                        "workflow" if budget >= remaining else "step")
+                    row.elapsed = round(time.monotonic() - started, 3)
+                    self._emit(on_event, result, row, row.status)
+                    return ("cancelled" if cancelled else "failed"), row.error
+                if isinstance(error, StepSkipped):
+                    row.note = str(error) or "步骤主动跳过"
+                    row.elapsed = round(time.monotonic() - started, 3)
+                    row.finish(SKIPPED)
+                    self._emit(on_event, result, row, "skipped")
+                    return "ok", row.note
+                if isinstance(error, StepBlocked):
+                    row.elapsed = round(time.monotonic() - started, 3)
+                    row.finish(BLOCKED, error=str(error))
+                    row.error_kind = "Blocked"
+                    self._emit(on_event, result, row, "blocked")
+                    return "blocked", f"步骤 {step.step_id} 被拦截：{error}"
+                if isinstance(error, StepFailed):
+                    last_kind = "StepFailed"
+                    row.error = str(error)
+                else:
+                    last_kind = type(error).__name__
+                    row.error = f"{type(error).__name__}: {error}"
+                    row.output = {"traceback": "".join(traceback.format_exception(
+                        type(error), error, error.__traceback__, limit=3))}
                 row.error_kind = last_kind
-            except Exception as e:  # noqa: BLE001  任何异常都要落到步骤记录里
-                last_kind = type(e).__name__
-                row.error = f"{type(e).__name__}: {e}"
-                row.error_kind = last_kind
-                row.output = {"traceback": traceback.format_exc(limit=3)}
             else:
-                row.output = output if isinstance(output, dict) else {"value": output}
-                row.elapsed = round(time.time() - started, 3)
-                row.finish(OK)
-                self._emit(on_event, result, row, "ok")
-                return "ok", ""
+                if execution.cancel_requested:
+                    row.late_result_discarded = True
+                    row.cancel_reason = execution.cancel_reason
+                    cancelled = context.cancelled() and allow_cancel
+                    row.timeout_scope = "" if cancelled else (
+                        "workflow" if budget >= remaining else "step")
+                    row.finish(CANCELLED if cancelled else TIMEOUT,
+                               error="取消/超时后的迟到结果已丢弃")
+                else:
+                    row.output = execution.output
+                    row.elapsed = round(time.monotonic() - started, 3)
+                    row.finish(OK)
+                    self._emit(on_event, result, row, "ok")
+                    return "ok", ""
 
             if attempt >= attempts or not _retry_allowed(last_kind, retry_on):
                 break
-            if time.time() >= deadline:
+            if time.monotonic() >= deadline:
                 break
 
-        row.elapsed = round(time.time() - started, 3)
+        row.elapsed = round(time.monotonic() - started, 3)
         row.finish(FAILED)
         self._emit(on_event, result, row, "failed")
         return "failed", f"步骤 {step.step_id} 失败：{row.error}"
 
     @staticmethod
-    def _invoke(handler: Handler, ctx: StepContext) -> dict:
-        return handler(ctx)
+    def _watch_late_exit(row: StepResult, execution: ExecutionHandle) -> None:
+        """编排返回后仍在运行的尝试退出时，补记真实执行状态（不改终态）。"""
+        execution.done_event.wait()
+        row.execution_state = "finished"
+        row.termination_confirmed = True
+        row.late_result_discarded = True
+
+    @staticmethod
+    def _execute_attempt(handler: Handler, ctx: StepContext,
+                         execution: ExecutionHandle) -> None:
+        try:
+            execution.finish(handler(ctx))
+        except BaseException as e:  # noqa: BLE001  线程异常必须回传给编排线程
+            execution.finish(error=e)
+
+    def _finalize_report(self, result: WorkflowResult, rows: list[StepResult],
+                         context: RequestContext, spec: WorkflowSpec) -> None:
+        """用最终状态覆盖报告草稿；失败时保留草稿路径并明确记录。"""
+        for row in rows:
+            if row.status != OK:
+                continue
+            step = spec.step(row.step_id)
+            if step is None:
+                continue
+            handler = self._handlers.get(step.action)
+            if handler is None:
+                continue
+            execution = ExecutionHandle()
+            ctx = StepContext(context=context, spec=spec,
+                              step=step, attempt=row.attempts, results=list(result.steps),
+                              _execution=execution, _allow_cancel=False,
+                              _execution_deadline=time.monotonic() + 30.0)
+            worker = threading.Thread(target=self._execute_attempt,
+                                      args=(handler, ctx, execution), daemon=True)
+            execution.start(); worker.start()
+            if not execution.done_event.wait(30.0):
+                execution.request_cancel("报告收尾超时")
+                result.metadata["report_finalization_error"] = "报告收尾超时，保留草稿"
+                return
+            if execution.error is not None:
+                result.metadata["report_finalization_error"] = (
+                    f"报告收尾失败，保留草稿：{type(execution.error).__name__}: "
+                    f"{execution.error}")
+                return
+            path = execution.output.get("report_path")
+            if path:
+                result.report_path = str(path)
 
     @staticmethod
     def _emit(on_event, result: WorkflowResult, row: StepResult, kind: str) -> None:

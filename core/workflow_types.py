@@ -296,6 +296,13 @@ class StepResult:
     error_kind: str = ""
     note: str = ""
     approval_id: str = ""
+    # P11-02：超时/取消后线程可能仍在运行，不能只写一个 timeout 终态就假装结束。
+    execution_state: str = "waiting"
+    termination_requested: bool = False
+    termination_confirmed: bool = False
+    cancel_reason: str = ""
+    late_result_discarded: bool = False
+    timeout_scope: str = ""
 
     @property
     def ok(self) -> bool:
@@ -328,6 +335,12 @@ class StepResult:
             "error_kind": self.error_kind,
             "note": self.note,
             "approval_id": self.approval_id,
+            "execution_state": self.execution_state,
+            "termination_requested": self.termination_requested,
+            "termination_confirmed": self.termination_confirmed,
+            "cancel_reason": self.cancel_reason,
+            "late_result_discarded": self.late_result_discarded,
+            "timeout_scope": self.timeout_scope,
             "output": dict(self.output or {}),
         }
 

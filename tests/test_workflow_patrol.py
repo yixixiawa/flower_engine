@@ -64,6 +64,9 @@ def fake_lab(monkeypatch, tmp_path):
         if state["collect_error"]:
             raise config_collect.ConfigCollectError(state["collect_error"])
         kw.pop("timeout", None)
+        before_save = kw.pop("before_save", None)
+        if before_save is not None:
+            before_save()
         return repo.save(device, CONFIG_TEXT, **kw)
 
     monkeypatch.setattr(config_collect, "collect_and_save", fake_collect)
@@ -177,7 +180,9 @@ def test_device_filter_rejects_unknown_device(fake_lab):
     assert res.step("inventory").status == FAILED
     assert "台账" in res.step("inventory").error
     assert res.status == WF_FAILED
-    assert res.report_path == ""
+    # P11-02：即使 inventory 失败，最终报告步骤也必须执行并记录失败原因。
+    assert res.step("report").status == OK
+    assert res.report_path.endswith(".md")
 
 
 def test_device_filter_keeps_matching_device(fake_lab):

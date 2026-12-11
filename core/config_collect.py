@@ -91,13 +91,18 @@ def _open(device: dict, timeout: float):
 
 
 def collect(device: dict, *, kind: str = "running", timeout: float = 30.0,
-            with_version: bool = True) -> dict:
+            with_version: bool = True, check_cancelled=None) -> dict:
     """登录一台设备拉配置。
 
     Returns:
         ``{"content", "kind", "source", "vendor", "platform", "version"}``；
         ``version`` 是版本回显的前若干行（失败时为空串，不影响配置采集）。
     """
+    def checkpoint():
+        if check_cancelled is not None:
+            check_cancelled()
+
+    checkpoint()
     vendor = vendor_of(device)
     cmd = _commands(kind, vendor)
     try:
@@ -111,17 +116,20 @@ def collect(device: dict, *, kind: str = "running", timeout: float = 30.0,
 
     version = ""
     try:
+        checkpoint()
         if with_version:
             try:
                 version = sess.exec_command(VERSION_COMMANDS.get(vendor, "display version"),
                                            timeout=timeout) or ""
             except Exception:  # noqa: BLE001  版本只是元数据，拿不到不算失败
                 version = ""
+        checkpoint()
         try:
             content = sess.exec_command(cmd, timeout=timeout) or ""
         except Exception as e:  # noqa: BLE001
             raise ConfigCollectError(
                 f"命令执行失败（{cmd}）：{type(e).__name__}: {e}") from e
+        checkpoint()
     finally:
         try:
             sess.close()
@@ -146,9 +154,15 @@ def collect(device: dict, *, kind: str = "running", timeout: float = 30.0,
 def collect_and_save(repo, device: dict, *, workspace_id=None, session_id: str = "",
                      kind: str = "running", timeout: float = 30.0,
                      trigger: str = "manual", operator: str = "",
-                     retention: int | None = None) -> dict:
-    """采集 + 落库。采集失败直接抛出，**不会**产生任何快照文件。"""
-    fetched = collect(device, kind=kind, timeout=timeout)
+                     retention: int | None = None, before_save=None) -> dict:
+    """采集 + 落库。采集失败直接抛出，**不会**产生任何快照文件。
+
+    ``before_save`` 是落盘前的取消检查点；超时任务即使采集返回也拒绝写入。
+    """
+    fetched = collect(device, kind=kind, timeout=timeout,
+                      check_cancelled=before_save)
+    if before_save is not None:
+        before_save()
     metadata = {
         "version": fetched.get("version", ""),
         "command": _commands(kind, fetched["vendor"]),
@@ -161,4 +175,4 @@ def collect_and_save(repo, device: dict, *, workspace_id=None, session_id: str =
         kwargs["retention"] = int(retention)
     snapshot_device = {**device, "vendor": fetched["vendor"],
                        "model": fetched.get("platform") or device.get("model", "")}
-    return repo.save(snapshot_device, fetched["content"], **kwargs)
+    return repo.save(snapshot_device, fetched["content"], before_write=before_save, **kwargs)

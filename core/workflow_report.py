@@ -312,6 +312,13 @@ def render_markdown(report: dict) -> str:
     ]
     if report.get("error"):
         lines.append(f"- 终止原因：{report['error']}")
+    lingering = [s for s in report["steps"] if s.get("termination_requested")
+                 and not s.get("termination_confirmed")]
+    if lingering:
+        lines.append("- 执行状态：以下任务已请求终止，但线程仍在运行；"
+                     "其迟到结果不会采纳，协作取消生效前不得视为已彻底终止："
+                     + "、".join(f"{s['step_id']}（{s.get('cancel_reason') or '已请求终止'}）"
+                                for s in lingering))
     lines += ["", "## 2. 设备列表", ""]
     if report["devices"]:
         lines += ["| 设备 | 地址 | 厂商/型号 | 在线 | 配置快照 | 配置行数 |",
