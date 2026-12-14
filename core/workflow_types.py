@@ -24,6 +24,7 @@
 """
 from __future__ import annotations
 
+import copy
 import datetime
 import uuid
 from dataclasses import dataclass, field
@@ -307,6 +308,17 @@ class StepResult:
     @property
     def ok(self) -> bool:
         return self.status == OK
+
+    def snapshot(self) -> "StepResult":
+        """返回可变字段全部独立的副本，供后台线程只读使用。
+
+        引擎把快照放进 ``StepContext.results``：超时后仍在运行的迟到线程即便改写
+        自己手里的 ``StepResult``（含嵌套 output），也不会污染已经返回给调用方的
+        ``WorkflowResult.steps``。不返回 frozen 对象是为了不破坏执行期的状态推进。
+        """
+        dup = copy.copy(self)
+        dup.output = copy.deepcopy(self.output) if self.output else {}
+        return dup
 
     def finish(self, status: str, *, error: str = "") -> None:
         """写入终态。已处于终态时不再覆盖（终态不可逆）。"""

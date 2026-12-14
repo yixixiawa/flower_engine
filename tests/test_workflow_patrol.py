@@ -45,7 +45,9 @@ def fake_lab(monkeypatch, tmp_path):
     monkeypatch.setattr(device_registry, "list_devices",
                         lambda workspace_id=None: [dict(d) for d in DEVICES])
 
-    def fake_probe(devices=None, workspace_id=None):
+    def fake_probe(devices=None, workspace_id=None, check_cancelled=None):
+        if check_cancelled is not None:
+            check_cancelled()
         rows = list(devices or DEVICES)
         return [{**d, "online": state["online"],
                  "detail": "TCP 可达" if state["online"] else "不可达",

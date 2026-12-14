@@ -132,11 +132,15 @@ def action_connectivity(ctx) -> dict:
     """连通性检查（TCP/串口枚举，不下发任何命令）。"""
     from core import device_registry
 
+    ctx.ensure_active()
     devices = (ctx.prior("inventory") or {}).get("devices") or []
     if not devices:
         return {"results": [], "online": 0, "offline": 0,
                 "note": "台账没有设备，未做连通性检查"}
-    results = device_registry.probe_all(devices=devices)
+    # 每台探测前回查取消：取消后不再发起新的 socket/串口连接。已进入 IO 的
+    # 探测无法精确中断，由工作流层如实记为「已请求、未确认」。
+    results = device_registry.probe_all(devices=devices,
+                                        check_cancelled=ctx.ensure_active)
     online = [r for r in results if r.get("online")]
     return {
         "results": [{"key": str(r.get("key") or ""),

@@ -744,8 +744,16 @@ def move_device(source_ws: str, target_ws: str, device_id: str) -> bool:
 
 # ---------------------------------------------------------------- 在线探测
 
-def _probe_one(dev: dict) -> dict:
+def _probe_one(dev: dict, check_cancelled=None) -> dict:
     out = {**dev, "online": False, "detail": "", "elapsed": 0.0}
+    # 每台探测开始前检查协作取消：取消后不再发起新的 socket/串口访问。
+    if check_cancelled is not None:
+        try:
+            check_cancelled()
+        except Exception as e:  # noqa: BLE001  取消信号如实记录，不假装探测过
+            out["detail"] = f"已取消，未执行探测：{type(e).__name__}"
+            out["skipped"] = True
+            return out
     try:
         if dev["transport"] == "serial":
             from core.device_conn import list_serial_ports
@@ -768,16 +776,24 @@ def _probe_one(dev: dict) -> dict:
 
 
 def probe_all(devices: list[dict] | None = None,
-              workspace_id: str | None = None) -> list[dict]:
+              workspace_id: str | None = None,
+              check_cancelled=None) -> list[dict]:
     """并发探测设备在线状态（只读，不下发任何命令）。
 
     未传 devices 时只探测指定工作区（默认 default）的设备。
+    ``check_cancelled`` 可选：每台探测开始前调用一次；返回 ``WorkflowCancelled``
+    时该台记为 ``skipped``，不再建立连接。已经进入 socket 的探测无法精确中断，
+    这部分由工作流层如实记为「已请求、未确认」。
     """
     devs = devices if devices is not None else list_devices(workspace_id)
     if not devs:
         return []
+    if check_cancelled is None:
+        with ThreadPoolExecutor(max_workers=min(PROBE_WORKERS, len(devs))) as pool:
+            return list(pool.map(_probe_one, devs))
     with ThreadPoolExecutor(max_workers=min(PROBE_WORKERS, len(devs))) as pool:
-        return list(pool.map(_probe_one, devs))
+        futures = [pool.submit(_probe_one, d, check_cancelled) for d in devs]
+        return [f.result() for f in futures]
 
 
 def summary(results: list[dict]) -> str:

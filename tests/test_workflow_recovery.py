@@ -337,3 +337,183 @@ def test_report_handler_side_effect_runs_once_and_final_report_overwrites_draft(
     report_json = json.loads((tmp_path / "draft.json").read_text(encoding="utf-8"))
     assert report_json["status"] == result.status
     assert report_json["counts"]["success"] == 1
+
+
+# ---------------------------------------------------------------- W1：结果快照隔离
+def test_late_handler_cannot_mutate_final_step_results():
+    """后台线程改写自己手里的 ctx.results，不能污染已返回的执行记录。"""
+    def first(ctx):
+        return {"value": 1, "nested": {"k": "orig"}}
+
+    def polluter(ctx):
+        for row in ctx.results:
+            row.note = "被污染"
+            row.output["injected"] = True
+            nested = row.output.get("nested")
+            if isinstance(nested, dict):
+                nested["k"] = "污染"
+        return {}
+
+    res = _engine(first=first, polluter=polluter).run(
+        _spec(WorkflowStep("a", "first"),
+              WorkflowStep("b", "polluter", depends_on=("a",))),
+        context=_ctx())
+    assert res.step("a").status == OK
+    assert res.step("a").note == ""
+    assert res.step("a").output == {"value": 1, "nested": {"k": "orig"}}
+    assert "injected" not in res.step("a").output
+    # Snapshot 自身必须是独立对象
+    row = res.step("a")
+    snap = row.snapshot()
+    snap.output["nested"]["k"] = "changed"
+    snap.note = "changed"
+    assert row.output["nested"]["k"] == "orig"
+    assert row.note == ""
+
+
+# ---------------------------------------------------------------- W2：参数深拷贝
+def test_params_are_deep_copied_and_original_stays_bound():
+    """动作内改写嵌套参数不能回流到步骤定义（审批绑定的是定义里的原值）。"""
+    original = {"opts": {"n": 1}, "lst": [1, 2]}
+
+    def mutate(ctx):
+        p = ctx.params
+        p["opts"]["n"] = 99
+        p["lst"].append(3)
+        return {}
+
+    res = _engine(mutate=mutate).run(
+        _spec(WorkflowStep("m", "mutate", params=original)), context=_ctx())
+    assert res.step("m").status == OK
+    assert original["opts"]["n"] == 1
+    assert original["lst"] == [1, 2]
+
+
+def test_params_fallback_records_note_for_non_deepcopyable():
+    """不可深拷贝的对象退化为浅拷贝并记录 note，不吞异常让步骤失败。"""
+    from core.workflow_engine import StepContext
+
+    class NoCopy:
+        def __deepcopy__(self, memo):
+            raise TypeError("不可拷贝")
+
+    obj = NoCopy()
+    step = WorkflowStep("s", "x", params={"obj": obj})
+    ctx = StepContext(context=_ctx(), spec=_spec(step), step=step)
+    params = ctx.params
+    assert params["obj"] is obj
+    assert "深拷贝失败" in ctx.param_copy_note
+
+
+# ---------------------------------------------------------------- W3：报告终态一致
+def test_report_step_output_matches_final_status_and_keeps_paths(tmp_path, monkeypatch):
+    """报告文件的终态必须同步回报告步骤 output，且 report_path 不被覆盖。"""
+    from core import workflow_report
+
+    monkeypatch.setattr(workflow_report, "ROOT", tmp_path)
+    md = tmp_path / "r.md"
+    js = tmp_path / "r.json"
+
+    def fail(ctx):
+        raise RuntimeError("前置失败")
+
+    def report(ctx):
+        draft = workflow_report.build(ctx.spec, results=ctx.results,
+                                      context=ctx.context,
+                                      pending=(ctx.step.step_id,))
+        workflow_report.write(draft, path=md)
+        workflow_report.write_json(draft, path=js)
+        return {"report_path": str(md), "report_json": str(js),
+                "status": "ok", "summary": "草稿摘要"}
+
+    res = _engine(fail=fail, report=report).run(
+        _spec(WorkflowStep("f", "fail"),
+              WorkflowStep("r", "report", depends_on=("f",), run_on_skipped=True)),
+        context=_ctx())
+    row = res.step("r")
+    assert row.status == OK
+    assert row.output["status"] == res.status
+    assert row.output["status_text"]
+    assert "草稿" not in row.output["summary"]
+    assert row.output["counts"]["failed"] == 1
+    assert row.output["report_path"] == str(md)
+    assert row.output["report_json"] == str(js)
+    data = json.loads(js.read_text(encoding="utf-8"))
+    assert data["status"] == row.output["status"]
+
+
+# ---------------------------------------------------------------- W4：连通性取消
+def test_probe_all_skips_new_probes_after_cancel(monkeypatch):
+    """取消回调抛出后，后续设备不再建立连接，并标记 skipped。"""
+    from core import device_conn, device_registry
+    from core.workflow_execution import WorkflowCancelled
+
+    called = []
+
+    def fake_tcp(host, port, timeout):
+        called.append(host)
+        return {"ok": True, "elapsed": 0.01}
+
+    monkeypatch.setattr(device_conn, "probe_tcp", fake_tcp)
+
+    devices = [{"key": f"k{i}", "transport": "telnet",
+                "host": f"h{i}", "port": 23} for i in range(3)]
+
+    def cancel():
+        raise WorkflowCancelled("停")
+
+    results = device_registry.probe_all(devices=devices, check_cancelled=cancel)
+    assert len(results) == 3
+    assert all(r.get("skipped") for r in results)
+    assert called == []
+
+
+def test_connectivity_action_checks_cancel_before_probe(monkeypatch):
+    """连通性动作入口已取消时直接抛 WorkflowCancelled，不进入探测。"""
+    from core import device_registry, workflow_actions
+    from core.workflow_execution import WorkflowCancelled
+
+    probe_calls = []
+
+    def fake_probe(devices=None, workspace_id=None, check_cancelled=None):
+        probe_calls.append(1)
+        return []
+
+    monkeypatch.setattr(device_registry, "probe_all", fake_probe)
+
+    class FakeCtx:
+        workspace_id = "ws"
+
+        def __init__(self, cancelled):
+            self._cancelled = cancelled
+
+        def prior(self, step_id):
+            return {"devices": [{"key": "k", "transport": "telnet",
+                                 "host": "h", "port": 23}]}
+
+        def ensure_active(self):
+            if self._cancelled:
+                raise WorkflowCancelled("停")
+
+    workflow_actions.action_connectivity(FakeCtx(False))
+    assert len(probe_calls) == 1
+    with pytest.raises(WorkflowCancelled):
+        workflow_actions.action_connectivity(FakeCtx(True))
+    assert len(probe_calls) == 1
+
+
+# ---------------------------------------------------------------- W5：执行标记成对
+def test_timeout_cooperative_exit_records_both_termination_flags():
+    """宽限期内协作退出：requested 与 confirmed 必须同时为 True。"""
+    def slow(ctx):
+        while not ctx.cancelled():
+            time.sleep(0.005)
+        return {}
+
+    res = _engine(slow=slow).run(
+        _spec(WorkflowStep("s", "slow", timeout=0.04)), context=_ctx())
+    row = res.step("s")
+    assert row.status == TIMEOUT
+    assert row.termination_requested is True
+    assert row.termination_confirmed is True
+    assert row.late_result_discarded is True

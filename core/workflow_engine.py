@@ -29,6 +29,7 @@
 """
 from __future__ import annotations
 
+import copy
 import threading
 import time
 import traceback
@@ -89,6 +90,8 @@ class StepContext:
     _execution: ExecutionHandle | None = None
     _allow_cancel: bool = True
     _execution_deadline: float = float("inf")
+    #: 参数深拷贝失败时的说明（退化浅拷贝，但不吞异常导致步骤失败）。
+    param_copy_note: str = ""
 
     @property
     def workflow_id(self) -> str:
@@ -108,12 +111,28 @@ class StepContext:
 
     @property
     def params(self) -> dict:
-        return dict(getattr(self.step, "params", {}) or {})
+        """步骤参数的独立副本。
+
+        嵌套 dict/list 必须深拷贝：动作内部改写参数不能回流到 ``step.params``，
+        否则审批摘要绑定的参数与真正执行的参数会悄悄分家。不可深拷贝的对象
+        （连接句柄等）退化为浅拷贝并记录 note，不因拷贝失败让整个步骤失败。
+        """
+        raw = getattr(self.step, "params", {}) or {}
+        try:
+            return copy.deepcopy(dict(raw))
+        except Exception as e:  # noqa: BLE001  退化但不吞掉动作本身的执行
+            self.param_copy_note = (
+                f"参数深拷贝失败（{type(e).__name__}），已退化为浅拷贝："
+                "动作内请勿改写嵌套参数")
+            return dict(raw)
 
     def prior(self, step_id: str) -> dict:
-        """前置步骤的输出（没跑或失败时返回空 dict，调用方自己判断）。"""
+        """前置步骤的输出快照（没跑或失败时返回空 dict，调用方自己判断）。
+
+        返回深拷贝：后台迟到线程改写自己手里的快照不影响这里读到的值。
+        """
         row = next((r for r in self.results if r.step_id == step_id), None)
-        return dict(row.output or {}) if row is not None else {}
+        return copy.deepcopy(dict(row.output or {})) if row is not None else {}
 
     def cancelled(self) -> bool:
         if not self._allow_cancel:
@@ -360,10 +379,13 @@ class WorkflowEngine:
             row.attempts = attempt
             execution = ExecutionHandle()
             attempt_deadline = time.monotonic() + budget
-            ctx = StepContext(context=context, spec=spec, step=step,
-                              attempt=attempt, results=list(result.steps),
-                              _execution=execution, _allow_cancel=allow_cancel,
-                              _execution_deadline=attempt_deadline)
+            # 传快照而非真实 StepResult：迟到线程改写自己的 results 不会污染
+            # 最终 WorkflowResult（W1）。每次尝试都重新取快照，重试能看到最新状态。
+            ctx = StepContext(
+                context=context, spec=spec, step=step, attempt=attempt,
+                results=[r.snapshot() for r in result.steps],
+                _execution=execution, _allow_cancel=allow_cancel,
+                _execution_deadline=attempt_deadline)
             # 每次尝试独立守护线程；超时的旧尝试不会占住后续步骤的队列。
             worker = threading.Thread(target=self._execute_attempt,
                                       args=(handler, ctx, execution),
@@ -402,7 +424,15 @@ class WorkflowEngine:
 
             # 到这里线程已退出；取消/超时后迟到的成功输出一律丢弃。
             row.execution_state = "finished"
+            # W5：只要请求过终止就必须成对记录 requested；线程在宽限期内退出时
+            # 走这个分支（不是上面的「未退出」分支），此前只写了 confirmed，会留下
+            # requested=False 却 confirmed=True 的矛盾结论。
+            if execution.cancel_requested:
+                row.termination_requested = True
+                row.cancel_reason = row.cancel_reason or execution.cancel_reason
             row.termination_confirmed = True
+            if ctx.param_copy_note:
+                row.note = (row.note + "；" if row.note else "") + ctx.param_copy_note
             error = execution.error
             if error is not None:
                 if isinstance(error, WorkflowCancelled):
@@ -499,6 +529,16 @@ class WorkflowEngine:
                 workflow_report.write(report, path=markdown_path)
                 workflow_report.write_json(report, path=json_path)
                 result.report_path = str(markdown_path)
+                # W3：报告文件已是终态，但报告步骤的 output 仍是 handler 执行时的
+                # 草稿值（status/summary/counts）。同步这些派生字段，避免步骤输出、
+                # 报告文件、工作流结果三处结论矛盾。report_path/report_json 不动，
+                # 也不重新执行 handler 的副作用。
+                out = dict(row.output or {})
+                out["status"] = report.get("status", result.status)
+                out["status_text"] = report.get("status_text", "")
+                out["summary"] = workflow_report.summary_line(report)
+                out["counts"] = dict(report.get("counts") or {})
+                row.output = out
             except Exception as e:  # noqa: BLE001  草稿保留，终态仍如实返回
                 result.metadata["report_finalization_error"] = (
                     f"报告收尾失败，保留草稿：{type(e).__name__}: {e}")
