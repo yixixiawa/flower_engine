@@ -46,10 +46,12 @@ def _spec(*steps, timeout=5.0):
 def test_timeout_still_runs_report_and_records_uncooperative_task():
     release = threading.Event()
     entered = threading.Event()
+    exited = threading.Event()
 
     def hang(ctx):
         entered.set()
         release.wait(2)
+        exited.set()
         return {"late": True}
 
     def report(ctx):
@@ -72,12 +74,11 @@ def test_timeout_still_runs_report_and_records_uncooperative_task():
     assert res.step("report").status == OK
     assert res.report_path == "draft.md"
     release.set()
-    deadline = time.monotonic() + 1.0
-    while not row.termination_confirmed and time.monotonic() < deadline:
-        time.sleep(0.005)
-    assert row.execution_state == "finished"
-    assert row.termination_confirmed is True
-    assert row.late_result_discarded is True
+    assert exited.wait(1.0)
+    assert row.execution_state == "termination_requested"
+    assert row.termination_confirmed is False
+    assert row.late_result_discarded is False
+    assert row.output == {}
 
 
 def test_cooperative_timeout_confirms_termination_and_discards_late_success():
@@ -258,3 +259,32 @@ def test_final_report_json_has_terminal_status_and_execution_state(tmp_path, mon
     assert data["steps"][0]["status"] == TIMEOUT
     assert data["steps"][0]["termination_confirmed"] is False
     assert data["steps"][1]["status"] == OK
+
+
+def test_report_handler_side_effect_runs_once_and_final_report_overwrites_draft(tmp_path,
+                                                                                monkeypatch):
+    from core import workflow_report
+
+    monkeypatch.setattr(workflow_report, "ROOT", tmp_path)
+    calls = []
+
+    def report(ctx):
+        calls.append(ctx.step.step_id)
+        draft = workflow_report.build(ctx.spec, results=ctx.results,
+                                      context=ctx.context, pending=(ctx.step.step_id,))
+        markdown = workflow_report.write(draft, path=tmp_path / "draft.md")
+        json_path = workflow_report.write_json(
+            draft, path=tmp_path / "draft.json")
+        return {"report_path": str(markdown), "report_json": str(json_path)}
+
+    result = _engine(report=report).run(
+        _spec(WorkflowStep("report", "report", run_on_skipped=True)),
+        context=_ctx())
+
+    assert result.step("report").status == OK
+    assert calls == ["report"]
+    assert len(list(tmp_path.glob("*.md"))) == 1
+    assert len(list(tmp_path.glob("*.json"))) == 1
+    report_json = json.loads((tmp_path / "draft.json").read_text(encoding="utf-8"))
+    assert report_json["status"] == result.status
+    assert report_json["counts"]["success"] == 1

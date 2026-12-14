@@ -33,6 +33,7 @@ import threading
 import time
 import traceback
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable
 
 from core import workflow_approval, workflow_risk
@@ -381,8 +382,6 @@ class WorkflowEngine:
                            error=execution.cancel_reason)
                 row.error_kind = "Cancelled" if cancelled else "Timeout"
                 self._emit(on_event, result, row, row.status)
-                threading.Thread(target=self._watch_late_exit, args=(row, execution),
-                                 name="workflow-exit-watch", daemon=True).start()
                 return ("cancelled" if cancelled else "failed"), row.error
 
             # 到这里线程已退出；取消/超时后迟到的成功输出一律丢弃。
@@ -449,14 +448,6 @@ class WorkflowEngine:
         return "failed", f"步骤 {step.step_id} 失败：{row.error}"
 
     @staticmethod
-    def _watch_late_exit(row: StepResult, execution: ExecutionHandle) -> None:
-        """编排返回后仍在运行的尝试退出时，补记真实执行状态（不改终态）。"""
-        execution.done_event.wait()
-        row.execution_state = "finished"
-        row.termination_confirmed = True
-        row.late_result_discarded = True
-
-    @staticmethod
     def _execute_attempt(handler: Handler, ctx: StepContext,
                          execution: ExecutionHandle) -> None:
         try:
@@ -466,36 +457,35 @@ class WorkflowEngine:
 
     def _finalize_report(self, result: WorkflowResult, rows: list[StepResult],
                          context: RequestContext, spec: WorkflowSpec) -> None:
-        """用最终状态覆盖报告草稿；失败时保留草稿路径并明确记录。"""
+        """用最终状态重渲染报告草稿，不重复执行 report handler 的副作用。"""
         for row in rows:
             if row.status != OK:
                 continue
             step = spec.step(row.step_id)
-            if step is None:
+            if step is None or step.action != "report":
                 continue
-            handler = self._handlers.get(step.action)
-            if handler is None:
-                continue
-            execution = ExecutionHandle()
-            ctx = StepContext(context=context, spec=spec,
-                              step=step, attempt=row.attempts, results=list(result.steps),
-                              _execution=execution, _allow_cancel=False,
-                              _execution_deadline=time.monotonic() + 30.0)
-            worker = threading.Thread(target=self._execute_attempt,
-                                      args=(handler, ctx, execution), daemon=True)
-            execution.start(); worker.start()
-            if not execution.done_event.wait(30.0):
-                execution.request_cancel("报告收尾超时")
-                result.metadata["report_finalization_error"] = "报告收尾超时，保留草稿"
-                return
-            if execution.error is not None:
+            report_path = str((row.output or {}).get("report_path") or "").strip()
+            if not report_path:
                 result.metadata["report_finalization_error"] = (
-                    f"报告收尾失败，保留草稿：{type(execution.error).__name__}: "
-                    f"{execution.error}")
-                return
-            path = execution.output.get("report_path")
-            if path:
-                result.report_path = str(path)
+                    "报告步骤未返回 report_path，保留其原始输出")
+                continue
+            try:
+                from core import workflow_report
+
+                markdown_path = Path(report_path)
+                if not markdown_path.is_file():
+                    result.metadata["report_finalization_error"] = (
+                        f"报告草稿不存在，保留其原始输出：{markdown_path}")
+                    continue
+                report = workflow_report.build(spec, result=result)
+                json_path = Path(str((row.output or {}).get("report_json") or
+                                     markdown_path.with_suffix(".json")))
+                workflow_report.write(report, path=markdown_path)
+                workflow_report.write_json(report, path=json_path)
+                result.report_path = str(markdown_path)
+            except Exception as e:  # noqa: BLE001  草稿保留，终态仍如实返回
+                result.metadata["report_finalization_error"] = (
+                    f"报告收尾失败，保留草稿：{type(e).__name__}: {e}")
 
     @staticmethod
     def _emit(on_event, result: WorkflowResult, row: StepResult, kind: str) -> None:
