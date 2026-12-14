@@ -170,6 +170,7 @@ def analyze(session: str = "", focus: str = "",
         "over_dependency": over_dependency,
         "partition_risk": partition_risk,
         "direction_status": direction["status"],
+        "relation_codes": list(direction.get("codes", [])),
         "confidence": _worst(graph.facts.confidence_floor(),
                              "high" if redundant and all(r["verified"] for r in redundant)
                              else "medium"),

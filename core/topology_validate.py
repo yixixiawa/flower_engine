@@ -13,8 +13,8 @@
 """
 from __future__ import annotations
 
-from core.topology_facts import (SnapshotUnavailable, SnapshotUntrusted,
-                                 TopoFacts, load_facts)
+from core.topology_facts import (REL_STALE, SnapshotUnavailable,
+                                 SnapshotUntrusted, TopoFacts, load_facts)
 from core.topology_graph import TopologyGraph
 
 BLOCKING_CODES = frozenset({"untrusted_snapshot", "unavailable_snapshot",
@@ -133,6 +133,20 @@ def validate(session: str = "", workspace_id: str | None = None,
         issues.append(_issue(
             "direction_unknown",
             "快照缺少完整父子方向证据；可分析连通分量，但不能给出确定性的上下游结论"))
+
+    # ---- 关系校验（阶段 2）：逐条 parents 声明的结构化结果，输出统一 code ----
+    # 走图的 relation_status()（单一真值来源），它对预计算与手工构造的 facts 都一致。
+    relation = graph.relation_status()
+    for check in getattr(facts, "relation_checks", []) or []:
+        if check.get("ok", True):
+            continue
+        issues.append(_issue(
+            check.get("code", "parent_edge_missing"),
+            check.get("reason", "父子关系校验未通过") + f"（{check.get('entity', '?')}）",
+            entity=str(check.get("entity", ""))))
+    if REL_STALE in relation.get("codes", []):
+        issues.append(_issue(
+            REL_STALE, "快照时效不足或未知，方向结论已降级，不能作为确定上下游依据"))
 
     for edge in facts.edges:
         if edge.get("evidence") == "unknown":

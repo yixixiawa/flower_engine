@@ -132,14 +132,37 @@ def test_dependency_chain_children_and_roots(make_graph, lab_triangle):
 
 
 def test_dependency_chain_is_cycle_safe():
-    """parents 成环时不能死循环（坏数据也要能返回）。"""
+    """parents 成环时不能死循环（坏数据也要能返回）。
+
+    阶段 2：父子声明必须有真实图边才算证据。这里补齐 A-B 边让环成立，
+    从而既验证环路保护，又符合「关系必须有边」的新契约。
+    """
     from core.topology_facts import TopoFacts
 
     facts = TopoFacts()
     facts.nodes = {"A": {"id": "A", "name": "A"}, "B": {"id": "B", "name": "B"}}
+    facts.edges = [{"a": "A", "b": "B", "a_if": "GE1", "b_if": "GE1",
+                    "evidence": "lldp", "confidence": "high"}]
     facts.parents = {"A": "B", "B": "A"}
     graph = TopologyGraph(facts)
     assert graph.dependency_chain("A") == ["B"]
+    assert graph.direction()["status"] == "direction_unknown"  # 环无根
+
+
+def test_dependency_chain_drops_parent_without_real_edge():
+    """阶段 2：只有声明、没有真实边的父子关系不得进入依赖链。"""
+    from core.topology_facts import TopoFacts
+
+    facts = TopoFacts()
+    facts.nodes = {"A": {"id": "A", "name": "A"}, "B": {"id": "B", "name": "B"},
+                   "C": {"id": "C", "name": "C"}}
+    facts.edges = [{"a": "A", "b": "B", "a_if": "GE1", "b_if": "GE1",
+                    "evidence": "lldp", "confidence": "high"}]
+    facts.parents = {"B": "A", "C": "A"}   # C-A 没有图边
+    graph = TopologyGraph(facts)
+    assert graph.dependency_chain("B") == ["A"]
+    assert graph.dependency_chain("C") == []       # 虚假方向被剔除
+    assert graph.children("A") == ["B"]            # children 同样只认真实边
 
 
 def test_chain_without_parents_has_no_fabricated_roots(make_graph):
@@ -178,9 +201,11 @@ def test_articulation_without_direction_reports_components_not_cut_off(make_grap
 
 
 def test_parent_cycle_is_direction_unknown(make_graph):
+    # 阶段 2：C→A 必须配一条真实 C-A 边，环才成立（否则该声明会被当虚假方向剔除）。
     spec = _spec(["A", "B", "C"],
                  [("A", "B", "GE1", "GE1", "lldp"),
-                  ("B", "C", "GE2", "GE1", "lldp")],
+                  ("B", "C", "GE2", "GE1", "lldp"),
+                  ("C", "A", "GE3", "GE2", "lldp")],
                  parents={"A": "B", "B": "C", "C": "A"})
     graph = make_graph("g-parent-cycle", spec)
     assert graph.roots() == []

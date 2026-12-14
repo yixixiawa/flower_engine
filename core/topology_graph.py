@@ -19,7 +19,9 @@ from __future__ import annotations
 
 from collections import deque
 
-from core.topology_facts import TopoFacts
+from core.topology_facts import (
+    REL_CYCLE, REL_OK, REL_STALE, TopoFacts, edge_key as _edge_key,
+)
 
 
 class TopologyGraph:
@@ -205,6 +207,116 @@ class TopologyGraph:
     def is_connected(self, a: str, b: str, *, avoid_nodes=frozenset()) -> bool:
         return self.path(a, b, avoid_nodes=avoid_nodes) is not None
 
+    # ------------------------------------------------------------ 关系真值（阶段 2）
+    def relation_status(self) -> dict:
+        """方向关系的唯一真值来源。
+
+        把「原始 parents 声明」「事实层校验结果」「真实边索引」「时效」合并成一套
+        统一结论；direction()/roots()/children()/dependency_chain() 及下游模块一律
+        消费本方法，不再各自解释原始 parents。
+
+        返回字段：
+        - status：known / partial / direction_unknown（与旧 direction() 兼容）；
+        - reason：机器可读原因；
+        - roots：按连通分量解释后的上行根（不再跨分量污染）；
+        - components：每个分量独立的状态与根；
+        - verified_parents：通过校验、可作为方向证据的父子关系；
+        - codes：本次关系校验涉及的 code 集合（含各条 parent 声明的问题）；
+        - warnings：可追踪的中文提示。
+        """
+        verified = dict(getattr(self.facts, "verified_parents", {}) or {})
+        raw_checks = list(getattr(self.facts, "relation_checks", []) or [])
+        # 手工构造的 TopoFacts（测试/工具直接 new）不会有预计算校验，这里兜底重算，
+        # 保证「真值只算一次、口径全局一致」。
+        if not raw_checks and getattr(self.facts, "parents", None):
+            from core.topology_facts import _check_parent_relations
+
+            verified, raw_checks = _check_parent_relations(self.facts)
+
+        codes = {c.get("code", REL_OK) for c in raw_checks if not c.get("ok", True)}
+        warnings = [
+            f"父子声明 {c.get('entity', '?')} 无效（{c.get('code')}）：{c.get('reason')}"
+            for c in raw_checks if not c.get("ok", True)
+        ]
+
+        stale = self.facts.freshness() != "fresh"
+        if stale:
+            codes.add(REL_STALE)
+            warnings.append("快照时效不足或未知，方向结论已降级，不能作为确定上下游依据")
+
+        details: list[dict] = []
+        for comp in self.components():
+            members = set(comp)
+            if len(comp) == 1:
+                details.append({"nodes": comp, "status": "isolated", "roots": [],
+                                "reason": "isolated_node", "codes": []})
+                continue
+            parents = {c: p for c, p in verified.items()
+                       if c in members and p in members and c != p}
+            # 根 = 本分量内「从未被声明为 child」的节点。注意用原始声明集合：
+            # 若某节点有父声明但该声明无效，它既不能被当根，也不能获得方向——
+            # 否则「虚假父子声明」会把一个普通节点提升成上行根（阶段 2 修掉的漏洞）。
+            declared_children = {
+                str(c) for c, _p in (getattr(self.facts, "parents", {}) or {}).items()
+                if str(c) in members
+            }
+            roots = sorted((n for n in comp
+                            if n not in declared_children and n not in parents),
+                           key=self.name_of) if parents else []
+            if not parents:
+                status, reason = "direction_unknown", "no_parent_evidence"
+            elif not roots:
+                status, reason = "direction_unknown", "parent_cycle_or_no_root"
+                codes.add(REL_CYCLE)
+            else:
+                covered: set[str] = set()
+                for node in comp:
+                    cur, seen = node, set()
+                    while cur in parents and cur not in seen:
+                        seen.add(cur)
+                        cur = parents[cur]
+                    if cur in roots:
+                        covered.add(node)
+                if len(covered) == len(comp):
+                    status, reason = "known", ""
+                else:
+                    status, reason = "partial", "incomplete_parent_coverage"
+            # 未被校验通过的原始声明 → 该分量方向必须降级，不能停在 known。
+            unverified_here = any(
+                str(ck.get("child", "")) in members
+                and str(ck.get("parent", "")) in members
+                and not ck.get("ok", True)
+                for ck in raw_checks)
+            if unverified_here and status != "direction_unknown":
+                status, reason = "partial", "unverified_parent_relation"
+            if stale and status == "known":
+                status, reason = "partial", "stale_direction"
+            details.append({"nodes": comp, "status": status, "roots": roots,
+                            "reason": reason,
+                            "codes": sorted(c for c in codes if c != REL_OK)})
+
+        active = [d for d in details if d["status"] != "isolated"]
+        if not active:
+            status, reason = "direction_unknown", "no_connected_components"
+        elif any(d["status"] == "direction_unknown" for d in active):
+            status = "direction_unknown"
+            unknown_reasons = {d["reason"] for d in active
+                               if d["status"] == "direction_unknown"}
+            reason = unknown_reasons.pop() if len(unknown_reasons) == 1 \
+                else "one_or_more_components_without_direction"
+        elif any(d["status"] == "partial" for d in active):
+            status, reason = "partial", "one_or_more_components_with_incomplete_direction"
+        else:
+            status, reason = "known", ""
+
+        roots = sorted({r for d in details for r in d["roots"]}, key=self.name_of)
+        return {
+            "status": status, "reason": reason, "roots": roots,
+            "components": details,
+            "verified_parents": dict(verified),
+            "codes": sorted(codes), "warnings": warnings,
+        }
+
     def articulation_points(self) -> list[dict]:
         """单点故障设备：移除后连通分量增加，并区分「分裂」与「失去上行」。
 
@@ -254,12 +366,16 @@ class TopologyGraph:
 
     # ------------------------------------------------------------ 依赖
     def dependency_chain(self, node_id: str, max_depth: int = 20) -> list[str]:
-        """向上追溯 ``parents``（谁挂在谁下面），带环路保护。"""
+        """向上追溯``校验通过的``父子关系（谁挂在谁下面），带环路保护。
+
+        阶段 2：未通过关系校验的声明不能进入依赖链，否则会据虚假方向给出结论。
+        """
+        parents = self.relation_status()["verified_parents"]
         chain: list[str] = []
         cur = node_id
         seen = {cur}
         for _ in range(max_depth):
-            parent = self.facts.parents.get(cur)
+            parent = parents.get(cur)
             if not parent or parent in seen:
                 break
             chain.append(parent)
@@ -268,78 +384,29 @@ class TopologyGraph:
         return chain
 
     def children(self, node_id: str) -> list[str]:
-        """直接下级（``parents`` 里挂在它下面的设备）。"""
-        return sorted((c for c, p in self.facts.parents.items() if p == node_id),
+        """直接下级（仅统计校验通过、且图中确有边的父子关系）。"""
+        parents = self.relation_status()["verified_parents"]
+        return sorted((c for c, p in parents.items() if p == node_id),
                       key=self.name_of)
 
     def direction(self) -> dict:
-        """拓扑方向状态，与连通分量分析分开。
+        """拓扑方向状态（阶段 2 起委托 relation_status 单一真值来源）。
 
-        ``parents`` 是唯一允许的方向证据。没有父子关系、父子成环、或某个连通
-        分量没有完整回溯到根的链路时，都不能伪造上下游方向。
+        保留本方法名与返回结构以兼容调用方；方向证据现在只取通过真实边校验的
+        ``verified_parents``，原始 parents 声明里的无效项不再能产生 known。
         """
-        details: list[dict] = []
-        for comp in self.components():
-            members = set(comp)
-            if len(comp) == 1:
-                details.append({"nodes": comp, "status": "isolated", "roots": [],
-                                "reason": "isolated_node"})
-                continue
-            parents = {child: parent for child, parent in self.facts.parents.items()
-                       if child in members and parent in members and child != parent}
-            roots = sorted((n for n in comp if n not in parents), key=self.name_of) \
-                if parents else []
-            if not parents:
-                status, reason = "direction_unknown", "no_parent_evidence"
-            elif not roots:
-                status, reason = "direction_unknown", "parent_cycle_or_no_root"
-            else:
-                covered: set[str] = set()
-                for node in comp:
-                    cur = node
-                    seen: set[str] = set()
-                    while cur in parents and cur not in seen:
-                        seen.add(cur)
-                        cur = parents[cur]
-                    if cur in roots:
-                        covered.add(node)
-                if len(covered) == len(comp):
-                    status, reason = "known", ""
-                else:
-                    status, reason = "partial", "incomplete_parent_coverage"
-            details.append({"nodes": comp, "status": status, "roots": roots,
-                            "reason": reason})
-
-        active = [d for d in details if d["status"] != "isolated"]
-        if not active:
-            status, reason = "direction_unknown", "no_connected_components"
-        elif any(d["status"] == "direction_unknown" for d in active):
-            status = "direction_unknown"
-            unknown_reasons = {d["reason"] for d in active
-                               if d["status"] == "direction_unknown"}
-            reason = unknown_reasons.pop() if len(unknown_reasons) == 1 \
-                else "one_or_more_components_without_direction"
-        elif any(d["status"] == "partial" for d in active):
-            status, reason = "partial", "one_or_more_components_with_incomplete_direction"
-        else:
-            status, reason = "known", ""
-        roots = sorted({r for d in details for r in d["roots"]}, key=self.name_of)
-        return {"status": status, "reason": reason, "roots": roots,
-                "components": details}
+        return self.relation_status()
 
     def roots(self) -> list[str]:
-        """有父子证据支持的上行根；完全没有父子证据时返回空。"""
-        if not self.facts.parents:
-            return []
-        return sorted((n for n in self.nodes if self.degree(n) > 0
-                       and n not in self.facts.parents), key=self.name_of)
+        """按连通分量解释后的上行根（阶段 2）。
+
+        根只在「该分量内部没有校验通过的父节点」的设备中产生，且一个分量的根
+        不会被推广到别的分量；完全没有可信父子证据时返回空。
+        """
+        return list(self.relation_status()["roots"])
 
     def subnets_of(self, node_id: str) -> list[dict]:
         return [s for s in self.facts.subnets if s.get("device") == node_id]
-
-
-def _edge_key(a: str, b: str) -> tuple[str, str]:
-    return tuple(sorted((str(a), str(b))))
 
 
 def _walk(prev: dict, src: str, dst: str) -> dict:

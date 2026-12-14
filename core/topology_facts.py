@@ -48,6 +48,24 @@ EVIDENCE_CONFIDENCE = {
 HIGH_CONFIDENCE_EVIDENCE = frozenset({"lldp", "cdp"})
 _CONFIDENCE_RANK = {"low": 1, "medium": 2, "high": 3}
 
+#: 关系校验 code（阶段 2）：统一给 graph/validate/impact/redundancy 消费，避免各模块自造口径。
+REL_OK = "relation_ok"
+REL_EDGE_MISSING = "parent_edge_missing"        # parents 声明了两台设备，但图中没有这条边
+REL_NODE_MISSING = "parent_node_missing"        # parents 引用的端点不在节点集合
+REL_SELF_PARENT = "parent_self_reference"       # 自己指向自己
+REL_CYCLE = "parent_cycle"                      # 父子声明成环，无根
+REL_UNTRUSTED_EVIDENCE = "parent_evidence_weak" # 支撑方向的那条边证据不足（unknown/mac）
+REL_STALE = "direction_stale"                   # 快照过期，方向结论降级
+RELATION_WARNING_CODES = frozenset({
+    REL_EDGE_MISSING, REL_NODE_MISSING, REL_SELF_PARENT, REL_CYCLE,
+    REL_UNTRUSTED_EVIDENCE, REL_STALE,
+})
+
+
+def edge_key(a: str, b: str) -> tuple[str, str]:
+    """无向边唯一键：全拓扑模块共用一个实现，方向判断必须查它。"""
+    return tuple(sorted((str(a), str(b))))
+
 
 class SnapshotUnavailable(Exception):
     """没有可分析的快照（会话从未做拓扑发现，或快照文件已丢）。"""
@@ -92,6 +110,10 @@ class TopoFacts:
     subnets: list[dict] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     dropped_edges: list[dict] = field(default_factory=list)
+    #: 每条 parents 声明的关系校验结果（阶段 2），元素见 _check_parent_relations。
+    relation_checks: list[dict] = field(default_factory=list)
+    #: 通过校验、可作为方向证据的父子关系（child -> parent）。
+    verified_parents: dict[str, str] = field(default_factory=dict)
 
     # ------------------------------------------------------------ 便捷查询
     def node(self, node_id: str) -> dict | None:
@@ -133,6 +155,8 @@ class TopoFacts:
             "nodes": list(self.nodes.values()),
             "edges": list(self.edges),
             "parents": dict(self.parents),
+            "verified_parents": dict(self.verified_parents),
+            "relation_checks": [dict(c) for c in self.relation_checks],
             "vlans": {v: dict(ports) for v, ports in self.vlans.items()},
             "subnets": list(self.subnets),
             "warnings": list(self.warnings),
@@ -253,6 +277,64 @@ def _trust(data: dict, session: str, workspace_id: str, age_min: float | None) -
     return meta
 
 
+# ---------------------------------------------------------------- 关系校验（阶段 2）
+
+def _check_parent_relations(facts: TopoFacts) -> tuple[dict[str, str], list[dict]]:
+    """校验每条 ``parents`` 声明是否对应真实图边与可信证据。
+
+    这是阶段 2 的核心：direction()/roots()/children()/dependency_chain() 今后只读
+    ``verified_parents``，不再直接消费原始 ``parents``，从而杜绝「声明了父子关系但
+    图中无边」被解释成已知方向。
+
+    返回 ``(verified_parents, checks)``：
+    - verified_parents：通过全部校验、可作为方向证据的 {child: parent}；
+    - checks：每条声明的逐项结果，含 code / reason / entity，供 validate 输出统一 code。
+
+    注意：校验是**逐条**的。一个连通分量里部分声明失效时，保留有效的那些，让
+    direction() 自然地降到 partial，而不是把整份快照判为不可用。
+    """
+    nodes = facts.nodes
+    edge_keys = {edge_key(e.get("a", ""), e.get("b", "")) for e in facts.edges}
+    edge_conf: dict[tuple[str, str], dict] = {}
+    for e in facts.edges:
+        edge_conf.setdefault(edge_key(e.get("a", ""), e.get("b", "")), e)
+
+    verified: dict[str, str] = {}
+    checks: list[dict] = []
+    raw_parents = facts.parents or {}
+    for child, parent in raw_parents.items():
+        child, parent = str(child), str(parent)
+        entity = f"{child}->{parent}"
+        if child not in nodes or parent not in nodes:
+            checks.append({"child": child, "parent": parent, "entity": entity,
+                           "code": REL_NODE_MISSING, "ok": False,
+                           "reason": "父子声明引用了不在设备列表里的节点"})
+            continue
+        if child == parent:
+            checks.append({"child": child, "parent": parent, "entity": entity,
+                           "code": REL_SELF_PARENT, "ok": False,
+                           "reason": "设备被声明为自己的父节点"})
+            continue
+        key = edge_key(child, parent)
+        if key not in edge_keys:
+            checks.append({"child": child, "parent": parent, "entity": entity,
+                           "code": REL_EDGE_MISSING, "ok": False,
+                           "reason": "父子声明没有对应的图中真实边（仅凭层级字段不能获得方向）"})
+            continue
+        edge = edge_conf[key]
+        evidence = str(edge.get("evidence", "") or "unknown").lower()
+        if evidence in {"unknown", "mac"}:
+            checks.append({"child": child, "parent": parent, "entity": entity,
+                           "code": REL_UNTRUSTED_EVIDENCE, "ok": False,
+                           "reason": f"支撑方向的边证据为 {evidence}，不足以确认上下游"})
+            continue
+        checks.append({"child": child, "parent": parent, "entity": entity,
+                       "code": REL_OK, "ok": True, "evidence": evidence,
+                       "reason": ""})
+        verified[child] = parent
+    return verified, checks
+
+
 # ---------------------------------------------------------------- 构建
 
 def facts_from_data(data: dict, *, session: str = "", workspace_id: str = "",
@@ -347,8 +429,14 @@ def facts_from_data(data: dict, *, session: str = "", workspace_id: str = "",
                 evidence in HIGH_CONFIDENCE_EVIDENCE).as_dict(),
         })
 
-    facts.parents = {str(k): str(v) for k, v in (data.get("parents") or {}).items()
-                     if str(k) in facts.nodes and str(v) in facts.nodes}
+    # 保留原始声明（含非法引用），由关系校验逐条判定；方向结论只读 verified_parents。
+    facts.parents = {str(k): str(v) for k, v in (data.get("parents") or {}).items()}
+    facts.verified_parents, facts.relation_checks = _check_parent_relations(facts)
+    for check in facts.relation_checks:
+        if not check["ok"] and check["code"] in RELATION_WARNING_CODES:
+            facts.warnings.append(
+                f"父子声明 {check['entity']} 无效（{check['code']}）：{check['reason']}；"
+                "该关系不能作为方向证据")
 
     meta_ws = str(meta.get("workspace_id", "") or "")
     if not facts.workspace_id:
