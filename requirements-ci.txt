@@ -1,0 +1,18 @@
+# CI 离线测试依赖（精确版本锁定）
+#
+# 用途：.github/workflows/ci.yml 只装这一组依赖跑 -m "not integration" 的离线测试。
+# 为什么单独成文件：requirements.txt 是运行期 pip freeze 全量（含 PyQt6 等重依赖），
+# 在 Linux CI 上又慢又容易因平台 wheel 差异失败；而未锁定的顶层依赖会让每次 CI
+# 装到不同版本，导致「本地绿、CI 红」不可复现。这里锁定的是本机 .venv（3.14.11）
+# 实测跑通离线套件的版本，pytest 系列只在此文件出现，不进 requirements.txt。
+
+pytest==9.1.1
+pytest-timeout==2.4.0
+pytest-asyncio==1.4.0
+anyio==4.15.1
+chromadb==1.5.9
+fastmcp==4.0.5
+langchain-text-splitters==1.1.2
+python-dotenv==1.2.3
+requests==2.34.2
+PyYAML==6.0.3

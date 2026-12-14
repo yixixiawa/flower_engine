@@ -177,10 +177,10 @@ Agent-Rag-MCP-startup/
 ├── CHANGELOG.md                 # 版本变更记录
 ├── CONTRIBUTING.md              # 协作与分层铁律
 ├── .env.example                 # 密钥/环境变量样例（复制为 .env）
-├── .python-version              # 运行时版本（3.14）
+├── .python-version              # 运行时版本（3.14.11）
 ├── pytest.ini                   # 测试配置（testpaths / timeout）
-├── requirements.txt             # 运行依赖
-└── requirements-dev.txt         # 开发/测试/打包依赖
+├── requirements.txt             # 运行依赖（pip freeze 全量）
+└── requirements-ci.txt          # CI 离线测试依赖（版本锁定）
 ```
 
 ## 模块调用关系
@@ -761,10 +761,10 @@ python -m core.device_manual --migrate-legacy   # 旧版 skills/ 搬进一个会
 
 ## 持续集成
 
-`.github/workflows/ci.yml` 在 push / PR 时跑（Python 3.12 与 3.13 矩阵）：
+`.github/workflows/ci.yml` 在 push / PR 时跑（Python 3.14.11 单版本）：
 `py_compile` 全量语法检查 → `kb_consistency.py --json`（数据缺失时降级为跳过）→
-`pytest` 全量 → `core.command_guard` 分级自检。
-CI 故意只装**测试所需**的轻量依赖，不装完整 `requirements.txt`。
+`pytest` 离线测试 → `core.command_guard` 分级自检。
+CI 故意只装**测试所需**的轻量依赖（版本锁定在 `requirements-ci.txt`），不装完整 `requirements.txt`。
 
 ## 常用命令
 

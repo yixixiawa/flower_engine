@@ -23,19 +23,24 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.12", "3.13"]
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: 安装 Python ${{ matrix.python-version }}
+      # 全项目只认一个解释器版本（.python-version = 3.14.11）。不再跑多版本矩阵：
+      # 本地 venv、CI、打包断言都用同一版本，避免「矩阵里旧版本绿了但本地不认」。
+      - name: 安装 Python 3.14.11
         uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.14.11"
           cache: pip
+          cache-dependency-path: requirements-ci.txt
+
+      # 不能只信 setup-python 的声明，实际跑一次版本断言，防止镜像/lockfile 漂移。
+      - name: 校验解释器版本
+        run: |
+          python --version
+          python -c "import sys; assert sys.version_info[:3] == (3, 14, 11), sys.version"
 
       # requirements.txt 是完整的 pip freeze（含 PyQt6 等重量级依赖），全量装在 CI 上
       # 又慢又容易因平台差异失败。这里只装被测模块**顶层 import** 真正需要的那几个：
@@ -44,12 +49,11 @@ jobs:
       # 需要 pyyaml。其余重依赖（PyQt6 / cv2 / onnxruntime…）在源码里都是惰性导入。
       # 需要它们（以及本地大模型 / Ollama / eNSP 实验包）的测试已打 integration
       # 标记，本作业用 `-m "not integration"` 排除。
+      # 具体包名与精确版本集中锁在 requirements-ci.txt，与本机 .venv 实测一致。
       - name: 安装测试依赖
         run: |
           python -m pip install --upgrade pip
-          python -m pip install \
-            pytest pytest-timeout pytest-asyncio anyio \
-            chromadb fastmcp langchain-text-splitters python-dotenv requests pyyaml
+          python -m pip install -r requirements-ci.txt
 
       - name: 语法自检（全部模块可编译）
         run: |

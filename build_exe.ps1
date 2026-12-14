@@ -13,6 +13,13 @@ $root = $PSScriptRoot
 $py = Join-Path $root ".venv\Scripts\python.exe"
 if (-not (Test-Path $py)) { Write-Error "未找到虚拟环境解释器：$py（先运行 pip install pyinstaller）" }
 
+# 锁定解释器版本：打包产物必须与 CI / 测试环境一致（3.14.11），避免版本漂移。
+$expected = "3.14.11"
+$actual = (& $py -c "import sys;print('.'.join(map(str,sys.version_info[:3])))").Trim()
+if ($actual -ne $expected) {
+    Write-Error "解释器版本不符：期望 $expected，实际 $actual（$py）。请把 .venv 重建为 $expected 后再打包"
+}
+
 Set-Location $root
 
 # 1) 图标（脚本化生成，改 tools/make_icon.py 后重跑即可）
