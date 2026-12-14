@@ -142,6 +142,55 @@ def test_workflow_deadline_does_not_skip_final_report():
     assert res.step("r").status == OK
 
 
+def test_final_report_gets_independent_budget_after_workflow_deadline():
+    def slow(ctx):
+        time.sleep(0.2)
+        return {}
+
+    def report(ctx):
+        # 明显长于全局剩余时间（约 1ms），但远小于收尾报告的独立预算。
+        time.sleep(0.12)
+        return {"report_path": "budget.md"}
+
+    res = _engine(slow=slow, report=report).run(
+        _spec(WorkflowStep("s", "slow", timeout=1),
+              WorkflowStep("r", "report", depends_on=("s",),
+                           run_on_skipped=True), timeout=0.04),
+        context=_ctx())
+
+    assert res.step("s").status == TIMEOUT
+    assert res.step("s").timeout_scope == "workflow"
+    assert res.step("r").status == OK
+    assert res.step("r").timeout_scope == ""
+    assert res.step("r").error == ""
+    assert res.report_path == "budget.md"
+
+
+def test_final_report_timeout_scope_is_explicit(monkeypatch):
+    from core import workflow_engine
+
+    # 缩短测试下限，避免为了验证计时分支真的等待 1 秒。
+    monkeypatch.setattr(workflow_engine, "FINAL_REPORT_TIMEOUT_MIN", 0.001)
+
+    def slow(ctx):
+        time.sleep(0.2)
+        return {}
+
+    def report(ctx):
+        time.sleep(0.2)
+        return {"report_path": "never.md"}
+
+    res = _engine(slow=slow, report=report).run(
+        _spec(WorkflowStep("s", "slow", timeout=1),
+              WorkflowStep("r", "report", depends_on=("s",), timeout=0.01,
+                           run_on_skipped=True), timeout=0.04),
+        context=_ctx())
+
+    assert res.step("r").status == TIMEOUT
+    assert res.step("r").timeout_scope == "final_report"
+    assert res.step("r").error == "收尾报告超时"
+
+
 def test_non_report_run_on_skipped_cannot_execute_after_abort():
     called = []
 

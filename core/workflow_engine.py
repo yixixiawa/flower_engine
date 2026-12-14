@@ -69,6 +69,12 @@ from core.workflow_types import (
 
 Handler = Callable[["StepContext"], dict]
 
+#: 收尾报告不再使用工作流剩余时间：整体超时时它可能只剩 1ms。
+#: 报告是本地渲染 + 两次原子写，10s 已足够排除慢盘抖动；步骤显式声明的
+#: timeout 也限制在 1~10s，既不能无限等待，也不会因工作流超时被立即取消。
+FINAL_REPORT_TIMEOUT = 10.0
+FINAL_REPORT_TIMEOUT_MIN = 1.0
+
 
 @dataclass
 class StepContext:
@@ -239,7 +245,8 @@ class WorkflowEngine:
                     outcome, reason = self._run_step(
                         spec, step, row, result, context,
                         approvals.get(step_id, ""), deadline, on_event,
-                        allow_cancel=not final_report)
+                        allow_cancel=not final_report,
+                        final_report=final_report)
                 except Exception as e:  # noqa: BLE001  安全/编排异常也必须落步骤记录
                     row.finish(FAILED, error=f"工作流编排异常：{type(e).__name__}: {e}")
                     row.error_kind = type(e).__name__
@@ -282,7 +289,8 @@ class WorkflowEngine:
     # ------------------------------------------------------------ 单步
     def _run_step(self, spec: WorkflowSpec, step, row: StepResult,
                   result: WorkflowResult, context: RequestContext, token: str,
-                  deadline: float, on_event, *, allow_cancel: bool = True) -> tuple[str, str]:
+                  deadline: float, on_event, *, allow_cancel: bool = True,
+                  final_report: bool = False) -> tuple[str, str]:
         """执行一个步骤。返回 ``(outcome, reason)``，outcome ∈ ok/failed/blocked/cancelled。"""
         assessment = workflow_risk.assess(step.action, step.params)
         row.risk = assessment.level
@@ -340,8 +348,15 @@ class WorkflowEngine:
                 row.finish(CANCELLED, error="请求已取消")
                 self._emit(on_event, result, row, "cancelled")
                 return "cancelled", row.error
-            remaining = max(0.001, deadline - time.monotonic())
-            budget = min(float(step.timeout or 60.0), remaining)
+            if final_report:
+                # 收尾报告拥有独立预算，不能继承已经耗尽的全局截止时间。
+                remaining = _final_report_budget(step.timeout)
+                budget = remaining
+                timeout_scope = "final_report"
+            else:
+                remaining = max(0.001, deadline - time.monotonic())
+                budget = min(float(step.timeout or 60.0), remaining)
+                timeout_scope = ("workflow" if budget >= remaining else "step")
             row.attempts = attempt
             execution = ExecutionHandle()
             attempt_deadline = time.monotonic() + budget
@@ -360,8 +375,10 @@ class WorkflowEngine:
                 if context.cancelled() and allow_cancel:
                     execution.request_cancel("请求已取消")
                 if time.monotonic() >= attempt_deadline and not execution.cancel_requested:
-                    execution.request_cancel(
-                        "工作流整体超时" if budget >= remaining else "步骤执行超时")
+                    reason = ("收尾报告超时" if final_report else
+                              "工作流整体超时" if budget >= remaining else
+                              "步骤执行超时")
+                    execution.request_cancel(reason)
                 if execution.cancel_requested:
                     # 给协作取消一个很短的退出窗口；仍不退出就立即返回，不等待 IO。
                     grace_end = time.monotonic() + 0.05
@@ -376,8 +393,7 @@ class WorkflowEngine:
                 row.execution_state = execution.state
                 row.cancel_reason = execution.cancel_reason
                 cancelled = context.cancelled() and allow_cancel
-                row.timeout_scope = "" if cancelled else (
-                    "workflow" if budget >= remaining else "step")
+                row.timeout_scope = "" if cancelled else timeout_scope
                 row.finish(CANCELLED if cancelled else TIMEOUT,
                            error=execution.cancel_reason)
                 row.error_kind = "Cancelled" if cancelled else "Timeout"
@@ -515,6 +531,16 @@ class WorkflowEngine:
         return WF_OK if counts.get(OK) else WF_FAILED
 
 
+def _final_report_budget(step_timeout: float) -> float:
+    """收尾报告的独立预算：显式值限制在 1~10 秒，未声明时用 10 秒。"""
+    try:
+        declared = float(step_timeout or 0)
+    except (TypeError, ValueError):
+        declared = 0.0
+    return min(max(declared or FINAL_REPORT_TIMEOUT,
+                   FINAL_REPORT_TIMEOUT_MIN), FINAL_REPORT_TIMEOUT)
+
+
 def _retry_allowed(kind: str, retry_on: list[str]) -> bool:
     """是否重试：``retry_on`` 为空表示「任何异常都重试一次」，否则按名字白名单。"""
     if not kind:
@@ -527,4 +553,5 @@ def _retry_allowed(kind: str, retry_on: list[str]) -> bool:
 
 
 __all__ = ["StepContext", "WorkflowEngine", "WorkflowCancelled", "Handler",
-           "RISK_L0", "RISK_UNKNOWN", "TERMINAL_STEP_STATES"]
+           "FINAL_REPORT_TIMEOUT", "RISK_L0", "RISK_UNKNOWN",
+           "TERMINAL_STEP_STATES"]
