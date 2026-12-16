@@ -50,6 +50,9 @@ _RESERVED = ({"con", "prn", "aux", "nul"}
              | {f"com{i}" for i in range(1, 10)} | {f"lpt{i}" for i in range(1, 10)})
 
 _LOCK = threading.Lock()
+#: 展示层状态（fixplan6 Phase 1）：_pinned / _cache 只服务于 UI / CLI 当前
+#: 选中会话的展示与 set/use_session 的兼容入口。已冻结的 Agent 请求不得依赖
+#: current() 推导身份——它必须用 RequestContext.session_id 显式透传。
 _pinned: str | None = None                   # 本进程显式钉过的会话
 _cache: dict = {"sid": DEFAULT_SID, "stamp": None}
 
@@ -160,7 +163,12 @@ def use_session(sid: str) -> Path:
 
 
 def current() -> str:
-    """当前会话标识（见模块 docstring 的优先级说明）。"""
+    """当前会话标识（见模块 docstring 的优先级说明）。
+
+    展示层 API（fixplan6 Phase 1）：只用于 UI / CLI 展示「当前选中会话」与
+    无身份的兼容入口。业务执行路径（Agent / RAG / 手册读写 / 报告归属）不得
+    在本模块外隐式调用它来推导冻结请求的身份——那必须用 RequestContext。
+    """
     if _pinned:
         return _pinned
     sid = _read_pointer()

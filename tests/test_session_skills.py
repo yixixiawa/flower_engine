@@ -382,13 +382,15 @@ def test_run_log_digests_scoped_to_current_session():
     use("对话A")
     run_log.log_step(round_no=1, name="exec_telnet_command",
                      args={"command": "vlan 10"}, output="ok")
-    assert any("vlan 10" in d for d in rag._run_log_digests())
+    assert any("vlan 10" in d for d in rag._run_log_digests("对话A"))
     use("对话B")
     run_log.log_step(round_no=1, name="exec_telnet_command",
                      args={"command": "vlan 20"}, output="ok")
-    digests = rag._run_log_digests()
+    digests = rag._run_log_digests("对话B")
     assert any("vlan 20" in d for d in digests)
     assert not any("vlan 10" in d for d in digests), "B 对话不该检索到 A 对话的日志"
+    # Phase 1：空身份不再回退全局 current()，直接返回空摘要
+    assert rag._run_log_digests("") == []
 
 
 def test_agent_prompt_includes_session_skills():

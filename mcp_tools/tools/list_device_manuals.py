@@ -54,8 +54,10 @@ def list_device_manuals(session: str = "") -> str:
         else:
             missing.append(f"{name}（{addr}）" if addr else name)
 
+    # 目录文案从显式 session 派生；留空时才回退展示层 current()（CLI 兼容边界）。
+    sid = device_manual._resolve_session(session)
     out = [f"设备共 {len(devices)} 台，本会话已建档 {len(has)} 台"
-           f"（{where(session)}，目录 session/{session or session_skills.current()}/skill/）："]
+           f"（{where(session)}，目录 session/{sid}/skill/）："]
     out += documented or ["  （暂无手册）"]
     if only_hist:
         out += only_hist

@@ -74,7 +74,10 @@ def create_device_manual(device: str, vendor: str = "", model: str = "",
         return f"建档失败（写入错误）：{e}"
 
     if created:
-        path = f"session/{session or session_skills.current()}/skill/{name}/SKILL.md"
+        # 路径文案从同一份已解析的归属派生（显式 session 优先，留空仅 CLI 兼容），
+        # 不在此处第二次读 session_skills.current()（fixplan6 Phase 1）。
+        sid = device_manual._resolve_session(session)
+        path = f"session/{sid}/skill/{name}/SKILL.md"
         # ---- Wiki 化（新设备建档即生成说明书）----
         # 抓取当前配置（只读）+ 实测拓扑邻居 → 交给模型生成 Markdown 说明 →
         # 写进「拓扑关系 / 配置基线」小节。任一步失败都只降级、不阻断建档

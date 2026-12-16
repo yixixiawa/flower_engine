@@ -230,8 +230,8 @@ async def test_builtin_search_knowledge_used_without_hub(patch_llm, monkeypatch)
     """hub=None（MCP 不可用）时，模型的 search_knowledge 调用走内置实现。"""
     seen = {}
 
-    def fake_builtin(query, top=3):
-        seen["query"], seen["top"] = query, top
+    def fake_builtin(query, top=3, session_id=""):
+        seen["query"], seen["top"], seen["session_id"] = query, top, session_id
         return "内置检索结果"
 
     monkeypatch.setattr(ag, "_builtin_search_knowledge", fake_builtin)
@@ -244,7 +244,7 @@ async def test_builtin_search_knowledge_used_without_hub(patch_llm, monkeypatch)
     out = await run_agent("S5700 是什么", None)
 
     assert out == "最终答案"
-    assert seen == {"query": "S5700", "top": 2}
+    assert seen == {"query": "S5700", "top": 2, "session_id": ""}
     tool_msg = [m for m in calls[1]["messages"] if m.get("role") == "tool"][0]
     assert tool_msg["content"] == "内置检索结果"
 

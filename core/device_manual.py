@@ -13,8 +13,10 @@
         session/<会话标识>/skill/<设备名>/SKILL.md          手册
         session/<会话标识>/skill/<设备名>/history.jsonl     命令历史（工具层自动追加）
 
-    「当前会话」由 session_skills.current() 决定；本模块所有路径函数都走它，
-    因此 MCP 服务端（独立子进程）与主程序看到的永远是同一个会话。
+    会话归属由显式 ``session`` 参数决定（fixplan6 Phase 1）：Agent 请求传入
+    冻结的 RequestContext.session_id，MCP 服务端（独立子进程）由客户端可信注入；
+    留空仅 CLI / 展示层经 ``_resolve_session`` 回退 current()。这样冻结请求即使
+    遇到 GUI 切会话，读写仍锁在原会话，不会串味。
     旧版全局目录 `skills/` 与 `data/device_history/` 在本项目已清理（内容迁入
     `session/legacy-global/`）；`migrate_legacy()` 保留给仍持有旧副本的场景，
     源目录不存在时优雅跳过，运行期不读取。
@@ -69,6 +71,20 @@ class ManualError(ValueError):
     """设备名非法 / 内容超限等可读错误"""
 
 
+def _resolve_session(session: str = "") -> str:
+    """会话归属的**唯一**解析点（fixplan6 Phase 1）。
+
+    - 请求执行路径：``session`` 必须来自冻结的 ``RequestContext.session_id``
+      （Agent 已显式透传），此时本函数原样返回，绝不读全局指针；
+    - CLI / 展示层兼容边界：留空时才回退 ``session_skills.current()``——
+      ``python -m core.device_manual``、老测试与 MCP 无身份的历史调用走这里。
+
+    所有路径与上下文注入函数都经此一处解析，避免「这里用参数、那里读全局」
+    的重复推导导致冻结请求被中途改写身份。
+    """
+    return str(session or "").strip() or ss.current()
+
+
 def safe_name(name: str) -> str:
     """校验设备名（既当文件名也当目录名），非法直接报错（错误类型保持 ManualError）"""
     try:
@@ -78,18 +94,18 @@ def safe_name(name: str) -> str:
 
 
 def manual_path(name: str, session: str = "") -> Path:
-    """手册路径：默认当前会话；显式传 session 可跨会话只读（用于「看看上次那个对话」）"""
+    """手册路径：显式 session 为准；留空仅 CLI/展示层回退（见 _resolve_session）。"""
     try:
-        return ss.manual_path(name, session or None)
+        return ss.manual_path(name, _resolve_session(session))
     except ss.SessionError as e:
         # 统一对外交 ManualError：调用方（MCP 工具层）按它捕获并转成可读文案
         raise ManualError(str(e)) from None
 
 
 def history_path(name: str, session: str = "") -> Path:
-    """命令历史路径：与手册同目录，一个设备一个文件"""
+    """命令历史路径：与手册同目录，一个设备一个文件（归属解析同上）。"""
     try:
-        return ss.history_path(name, session or None)
+        return ss.history_path(name, _resolve_session(session))
     except ss.SessionError as e:
         raise ManualError(str(e)) from None
 
@@ -474,7 +490,7 @@ def history_only_devices(session: str = "") -> list[str]:
 
     必须能被查询到：否则模型 `list_device_manuals` 看不见它，会以为设备从没接触过。
     """
-    root = ss.session_dir(session or None) / "skill"
+    root = ss.session_dir(_resolve_session(session)) / "skill"
     if not root.is_dir():
         return []
     out: list[str] = []
@@ -501,7 +517,7 @@ def _history_lines(p: Path) -> int:
 def list_manuals(session: str = "") -> list[dict]:
     """已建档设备一览（默认只看**当前会话**，供模型/界面查看哪些设备有自己的手册）"""
     out: list[dict] = []
-    root = ss.session_dir(session or None) / "skill"
+    root = ss.session_dir(_resolve_session(session)) / "skill"
     if not root.is_dir():
         return out
     for d in sorted(root.iterdir()):
@@ -614,14 +630,14 @@ def context_for_model(max_devices: int = 8, max_chars: int = 4000,
     因此手册改成「当前会话直注 + 按需 read_device_manual 读全文」：
     隔离是确定的，切换是瞬时的，也不占用检索名额。
 
-    作用域（fixplan1 Phase 3）：``session`` 显式给出时必须只用该会话——这是
-    Agent 请求冻结的 RequestContext.session_id，即使 GUI 已切到别的会话，
-    也不能把新会话的技能注入旧请求。缺省为空时仍回落 ``ss.current()``，
-    保持 CLI / 老调用方兼容。
+    作用域（fixplan1 Phase 3 + fixplan6 Phase 1）：``session`` 显式给出时必须
+    只用该会话——这是 Agent 请求冻结的 RequestContext.session_id，即使 GUI 已
+    切到别的会话，也不能把新会话的技能注入旧请求。留空仅 CLI / 展示层经
+    ``_resolve_session`` 回退，请求路径不会隐式读全局指针。
 
     没有技能时返回空串——不往提示词里塞噪声。
     """
-    sid = session or ss.current()
+    sid = _resolve_session(session)
     manuals = list_manuals(sid)
     if not manuals:
         return ""
@@ -688,7 +704,7 @@ def mentioned_devices(query: str, session: str = "") -> list[str]:
     q = query or ""
     if not q.strip():
         return []
-    sid = session or ss.current()
+    sid = _resolve_session(session)
     candidates: list[str] = []
     try:
         candidates.extend(m["name"] for m in list_manuals(sid))

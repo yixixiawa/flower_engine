@@ -17,10 +17,13 @@ def test_all_four_sources_are_loaded():
     设备手册**不在**索引里——它按会话隔离到 session/<sid>/skill/<设备>/，
     改为直注系统提示词（塞进全局索引会在切换会话时串味），见 test_session_skills.py。
     """
+    from core import session_skills
+
     texts = {
         "experiments": rag._experiment_texts(),
         "reports": rag._lab_report_texts(),
-        "runlogs": rag._run_log_digests(),
+        # Phase 1：session_id 必填，显式传展示层当前会话（无冻结身份的测试入口）
+        "runlogs": rag._run_log_digests(session_skills.current()),
     }
     # 实验文档是知识库的主体，仓库内必有
     assert len(texts["experiments"]) > 0, "实验文档数据源为空"
@@ -43,7 +46,9 @@ def test_runlog_digest_is_summary_not_raw_dump():
 
     摘要里应当有会话标识与计数，且长度显著小于原始 JSONL 单行。
     """
-    digests = rag._run_log_digests()
+    from core import session_skills
+
+    digests = rag._run_log_digests(session_skills.current())
     if not digests:                      # 没有运行日志时不强求
         pytest.skip("本地没有 data/run_logs 数据")
     d = digests[0]

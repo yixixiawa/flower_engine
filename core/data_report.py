@@ -124,11 +124,23 @@ def _find_lab_report(sid: str) -> Path | None:
     return None
 
 
-def collect(session: str = "", days: int = 3) -> dict:
-    """采集指定会话（默认当前会话）的全部工作流数据。只读。"""
+def collect(session: str = "", days: int = 3,
+            current_session: str | None = None) -> dict:
+    """采集指定会话（默认当前会话）的全部工作流数据。只读。
+
+    fixplan6 Phase 1：``current_session`` 是「界面当前会话」的显式来源——
+    GUI / MCP 调用方应传入冻结 RequestContext.session_id（或展示层 _pinned），
+    ``is_current`` 基于它判定，不再由本模块回退 ``session_skills.current()``。
+    未传（CLI 直接调用）才回退当前指针，标注为 CLI 兼容边界。
+    """
     sid = (session or "").strip() or session_skills.current()
     if session:
         session_skills.safe_name(sid, "会话标识")
+    current_sid = ((current_session or "").strip()
+                   if isinstance(current_session, str)
+                   else session_skills.current())
+    if not current_sid:                  # 空串等同未传，回退展示层当前会话
+        current_sid = session_skills.current()
     devices = _collect_devices(sid)
     logs = _collect_run_log(sid, days)
 
@@ -148,7 +160,7 @@ def collect(session: str = "", days: int = 3) -> dict:
     return {
         "generated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "session": sid,
-        "is_current": sid == session_skills.current(),
+        "is_current": sid == current_sid,
         "days": logs["days"],
         "device_count": len(devices),
         "devices": devices,

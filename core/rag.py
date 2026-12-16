@@ -181,8 +181,13 @@ def _lab_report_texts() -> list[str]:
     return out
 
 
-def _run_log_digests(limit_sessions: int = 40) -> list[str]:
-    """把**当前会话**的逐轮运行日志压成摘要，作为第五数据源。
+def _run_log_digests(session_id: str, limit_sessions: int = 40) -> list[str]:
+    """把**指定会话**的逐轮运行日志压成摘要，作为第五数据源。
+
+    Phase 1（Session 身份传递完整化）：``session_id`` 必填，函数内部不再读取
+    ``session_skills.current()``。调用方必须传入显式身份——来自冻结的
+    RequestContext.session_id（请求路径），或 CLI / 展示层的显式当前会话。
+    空字符串表示"本次不取任何会话的日志摘要"，绝不隐式回退全局。
 
     为什么不是直接把 JSONL 塞进向量库：
         run_logs 里每行都带完整的工具回显（一次 display 可能上千字），直接切块
@@ -201,13 +206,15 @@ def _run_log_digests(limit_sessions: int = 40) -> list[str]:
         复用 core.run_log 的 read_session，不自己拼路径——会话名做过安全化
         处理（`_safe`），直接按文件名猜会漏掉含中文/顿号的实验名。
     """
+    sid = str(session_id or "").strip()
+    if not sid:
+        return []                       # 无显式身份 → 不取摘要，不回退全局指针
+
     try:
         from core import run_log
-        from core import session_skills
     except Exception:
         return []
 
-    sid = session_skills.current()
     out: list[str] = []
     today = datetime.date.today()
     for delta in range(3):                   # 只取最近 3 天
@@ -266,8 +273,13 @@ def _digest_session(day: str, tag: str, rows: list[dict], max_steps: int = 12) -
     return "\n".join(parts)
 
 
-def load_chunks() -> list[str]:
-    """读取知识文档 + eNSP 实验集 + 实验运行报告 + 当前会话运行日志摘要，切分为文本块。
+def load_chunks(session_id: str = "") -> list[str]:
+    """读取知识文档 + eNSP 实验集 + 实验运行报告 + 指定会话运行日志摘要，切分为文本块。
+
+    ``session_id`` 显式透传给 ``_run_log_digests``：来源以本函数为准（fixplan6
+    Phase 1）。CLI 重建 ``python -m core.rag --rebuild`` 无请求身份，传空串即
+    不注入日志摘要——这是 CLI 兼容边界，不回退 ``session_skills.current()``。
+    Agent 请求若要重建索引，须由调用方从冻结 RequestContext 传入 session_id。
 
     设备手册不在这里——它按会话隔离，改为直注系统提示词（见模块 docstring）。
 
@@ -293,7 +305,7 @@ def load_chunks() -> list[str]:
         chunks += splitter.split_text(_decorate(text, TIER_RULE))
     for text in _lab_report_texts():
         chunks += splitter.split_text(_decorate(text, TIER_HISTORY))
-    for text in _run_log_digests():
+    for text in _run_log_digests(session_id):
         chunks += splitter.split_text(_decorate(text, TIER_HISTORY))
     return _clean_chunks(chunks)
 
@@ -372,8 +384,12 @@ def knowledge_sources() -> str:
             f"为唯一来源，设备上下文以 SKILL.md 为准（职责分离）")
 
 
-def build_index(force: bool = False) -> int:
+def build_index(force: bool = False, session_id: str = "") -> int:
     """把知识文档切分后写入知识库集合，返回文本块数量。
+
+    ``session_id`` 只影响「运行日志摘要」这一来源；索引本身是全局单份（fixplan6
+    Phase 1）。请求路径必须从冻结 RequestContext 传入，CLI 重建留空即不注入
+    摘要；模块内部不读全局会话指针。
 
     以「内容指纹 + 块数」判断是否需要重建：
     - 一致 → 跳过（幂等，可在每次启动时放心调用）
@@ -381,7 +397,7 @@ def build_index(force: bool = False) -> int:
 
     注意：改完 knowledge/ 里的文档后无需手动清理，指纹变化会自动触发重建。
     """
-    chunks = load_chunks()
+    chunks = load_chunks(session_id)
     fingerprint = compute_fingerprint(chunks)
 
     if not force and index_is_fresh(KNOWLEDGE_COLLECTION, fingerprint, len(chunks)):
@@ -537,7 +553,9 @@ if __name__ == "__main__":
     parser.add_argument("--rebuild", action="store_true", help="强制重建知识库索引")
     args = parser.parse_args()
 
-    build_index(force=args.rebuild)
+    # CLI 兼容边界：命令行重建没有冻结请求身份，传空串即不注入任何会话的
+    # 运行日志摘要；不回退 session_skills.current()（fixplan6 Phase 1）。
+    build_index(force=args.rebuild, session_id="")
     while True:
         query = input("\n请输入查询内容（q 退出）：")
         if query.strip().lower() in ("q", "quit", "exit"):

@@ -202,15 +202,20 @@ BUILTIN_SEARCH_KNOWLEDGE = {
 }
 
 
-def _builtin_search_knowledge(query: str, top: int = 3) -> str:
-    """search_knowledge 的本地兜底实现：与 MCP 工具同一套检索逻辑（core.rag）。"""
+def _builtin_search_knowledge(query: str, top: int = 3,
+                              session_id: str = "") -> str:
+    """search_knowledge 的本地兜底实现：与 MCP 工具同一套检索逻辑（core.rag）。
+
+    ``session_id`` 来自冻结 RequestContext（fixplan6 Phase 1）：重建索引时只
+    取本会话的运行日志摘要，不回退全局 current()。空串为 CLI / 老调用兼容。
+    """
     from core.rag import build_index as build_knowledge_index
     from core.rag import retrieve_ex
 
     try:
         if not str(query).strip():
             return "query 不能为空"
-        build_knowledge_index()  # 幂等：指纹一致时自动跳过
+        build_knowledge_index(session_id=session_id)  # 幂等：指纹一致时自动跳过
         res = retrieve_ex(str(query).strip(), n_results=max(1, int(top or 3)))
         if not res.ok:
             if res.degraded:
@@ -509,7 +514,7 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
         if name == "search_knowledge":
             return await asyncio.to_thread(
                 _builtin_search_knowledge,
-                str(args.get("query", "")), int(args.get("top") or 3))
+                str(args.get("query", "")), int(args.get("top") or 3), sid)
         return f"工具 {name} 不可用：MCP 服务端未连接，且没有内置实现。"
 
     # 图片处理：能看图 → 按 OpenAI 视觉格式直接送；不能看图 → 先让本地视觉模型识读再注入文字

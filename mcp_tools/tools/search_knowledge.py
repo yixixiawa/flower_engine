@@ -13,7 +13,7 @@ from __future__ import annotations
 from mcp_tools.tools import _bootstrap  # noqa: F401  (sys.path 兜底)
 
 
-def search_knowledge(query: str, top: int = 3) -> str:
+def search_knowledge(query: str, top: int = 3, session: str = "") -> str:
     """通用知识库检索：华为设备产品线介绍、基础配置命令说明等。
 
     返回内容会带**知识分级**前缀：现行规则 / 历史记录 / 实例数据。
@@ -23,6 +23,8 @@ def search_knowledge(query: str, top: int = 3) -> str:
     Args:
         query: 检索问题，例如"S5700 适用什么场景"
         top: 返回片段数，默认 3
+        session: 会话标识（客户端可信注入，fixplan6 Phase 1）。仅影响索引
+            重建时纳入哪一段运行日志摘要；留空表示不取摘要，不读全局指针。
     """
     from core.rag import build_index as build_knowledge_index
     from core.rag import retrieve_ex
@@ -30,7 +32,7 @@ def search_knowledge(query: str, top: int = 3) -> str:
     try:
         if not query.strip():
             return "query 不能为空"
-        build_knowledge_index()  # 幂等：索引与知识文档指纹一致时自动跳过
+        build_knowledge_index(session_id=session)  # 幂等：指纹一致时自动跳过
         res = retrieve_ex(query.strip(), n_results=max(1, top))
         if not res.ok:
             if res.degraded:

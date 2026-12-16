@@ -24,7 +24,9 @@ def workflow_report_overview(session: str = "") -> str:
     from core import data_report, session_skills
 
     try:
-        data = data_report.collect(session)
+        # session 由客户端可信注入（冻结身份），同时作为「当前会话」来源，
+        # 避免在服务端回退 session_skills.current() 造成切会话后归属漂移。
+        data = data_report.collect(session, current_session=session)
     except session_skills.SessionError as e:
         return f"读取失败：{e}"
 

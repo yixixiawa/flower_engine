@@ -9,7 +9,12 @@ MAX_MANUAL_CHARS = 12000     # 回给模型的正文上限，避免挤爆上下�
 
 
 def where(session: str = "") -> str:
-    """给人看的「位置」说明：显式跨会话时写清楚，避免模型误以为是当前会话的。"""
+    """给人看的「位置」说明：显式跨会话时写清楚，避免模型误以为是当前会话的。
+
+    展示层专用（fixplan6 Phase 1）：这是回给模型的**文案**，不是身份推导来源。
+    留空时读 ``session_skills.current()`` 只用于措辞「当前会话」；业务执行路径
+    不得依据本函数的返回值决定读写哪个会话——那 must 用显式 session_id。
+    """
     from core import session_skills
 
     return f"会话 {session}（非当前会话）" if session else f"当前会话 {session_skills.current()}"
