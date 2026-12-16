@@ -100,8 +100,9 @@ def _collect_run_log(sid: str, days: int = 3) -> dict:
     used_days: list[str] = []
     for delta in range(days):
         day = (today - datetime.timedelta(days=delta)).isoformat()
-        c = run_log.read_session(day, sid)
-        e = _read_jsonl(run_log.LOG_ROOT / day / f"{run_log._safe(sid)}.events.jsonl")
+        # fixplan6 Phase 2：read_session(session_id, day) 显式身份 + 损坏行隔离。
+        c = run_log.read_session(sid, day)
+        e = run_log.read_events(sid, day)
         if c or e:
             used_days.append(day)
             calls.extend(c)
@@ -272,8 +273,10 @@ def render_markdown(data: dict) -> str:
         L += ["## 四、过程事件", "", "| 时间 | 类型 | 摘要 |", "|---|---|---|"]
         for e in data["events"]:
             kind = e.get("kind", "")
+            # fixplan6 Phase 2：身份/唯一键元数据不进报告摘要。
             rest = {k: v for k, v in e.items()
-                    if k not in ("kind", "ts", "seq", "session")}
+                    if k not in ("kind", "ts", "seq", "session",
+                                 "session_id", "request_id", "event_id", "truncated")}
             summary = json.dumps(rest, ensure_ascii=False)[:180]
             L.append(f"| {e.get('ts', '')} | {kind} | {summary} |")
         L.append("")

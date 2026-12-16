@@ -97,7 +97,7 @@ async def test_agent_injects_session_own_topology(monkeypatch):
     captured = []
 
     def fake_stream(messages, tools=None, show_thinking=True, provider=None,
-                    on_think=None, on_answer=None):
+                    on_think=None, on_answer=None, **kwargs):
         captured.append(messages[0]["content"])
 
         class R:

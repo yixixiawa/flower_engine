@@ -433,6 +433,9 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
     # 相关读写都引用这两个局部变量，绝不回头读 .current / _pinned 全局指针。
     sid = context.session_id if context is not None else str(session or "")
     ws_id = context.workspace_id if context is not None else ""
+    # fixplan6 Phase 2：运行日志身份来自同一份冻结 ctx；无 ctx 的 CLI/旧调用
+    # 留空（run_log 内部安全落到 default），绝不回头读进程级 session 指针。
+    req_id = context.request_id if context is not None else ""
 
     # 工具清单先算出来：路由需要用「本轮是否要调工具」做能力匹配（P5-03/P5-04）。
     hub_tools = hub.openai_tools() if hub is not None else []
@@ -544,7 +547,8 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
             print(f"\n[会话切换] 当前会话已从 {sid!r} 切走，中止本轮任务")
             raise SessionDrifted(f"会话已从 {sid!r} 切走，本轮任务已中止")
         result = stream_chat(messages, tools=tools or None, show_thinking=show_thinking,
-                             provider=prov, on_think=on_think, on_answer=on_answer)
+                             provider=prov, on_think=on_think, on_answer=on_answer,
+                             session_id=sid, request_id=req_id)
 
         if not result.tool_calls:
             print_stats(result)
@@ -585,7 +589,8 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
             try:
                 from core import run_log
 
-                run_log.log_step(round_no=round_no, name=name, args=args, output=output)
+                run_log.log_step(session_id=sid, request_id=req_id,
+                                 round_no=round_no, name=name, args=args, output=output)
             except Exception:
                 pass
             if on_step is not None:
@@ -603,6 +608,7 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
         return "（检测到会话已切换，本轮任务已中止；请在新会话中重新提问）"
     print(f"\n[已达最大工具轮次 {max_rounds}] 去掉工具，强制生成最终回答")
     result = stream_chat(messages, tools=None, show_thinking=show_thinking, provider=prov,
-                         on_think=on_think, on_answer=on_answer)
+                         on_think=on_think, on_answer=on_answer,
+                         session_id=sid, request_id=req_id)
     print_stats(result)
     return result.content

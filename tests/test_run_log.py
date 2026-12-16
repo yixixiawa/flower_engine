@@ -1,24 +1,28 @@
-"""core/run_log.py 单元测试：会话写入 / 读取 / 开关 / 文件名安全化。
+"""core/run_log.py 单元测试：显式身份写入 / 会话隔离 / 开关 / 完整性诊断。
 
-run_log 的落盘根目录默认是项目 data/run_logs——测试里改用 tmp_path，
-避免污染真实运行日志。
+fixplan6 Phase 2：run_log 已无进程级会话状态，所有写入必须显式传 session_id /
+request_id。测试里把 LOG_ROOT 指向 tmp_path，避免污染真实运行日志。
 """
+import datetime
 import json
-import os
+import uuid
 
 import pytest
 
 from core import run_log as rl
 
+TODAY = datetime.date.today().isoformat()
+
 
 @pytest.fixture()
 def isolated_log(tmp_path, monkeypatch):
-    """把日志根指向临时目录，并把模块级会话状态复位。"""
+    """把日志根指向临时目录。Phase 2 后模块无会话状态，无需复位全局。"""
     monkeypatch.setattr(rl, "LOG_ROOT", tmp_path / "run_logs")
-    monkeypatch.setattr(rl, "_dir", None)
-    monkeypatch.setattr(rl, "_session", "default")
-    monkeypatch.setattr(rl, "_seq", {"n": 0})
     return tmp_path / "run_logs"
+
+
+def _sid() -> str:
+    return uuid.uuid4().hex[:8]
 
 
 def test_safe_name_strips_path_chars():
@@ -29,23 +33,33 @@ def test_safe_name_strips_path_chars():
 
 
 def test_event_written_and_read_back(isolated_log):
-    rl.set_session("测试会话")
-    rl.event("device_probe", name="LSW1", port=2000, ok=True)
-    rl.event("verify", name="LSW1", pct=100.0)
-    rows = []
-    for line in rl.events_path().read_text(encoding="utf-8").splitlines():
-        rows.append(json.loads(line))
+    sid = _sid()
+    rid = uuid.uuid4().hex
+    rl.event("device_probe", session_id=sid, request_id=rid,
+             name="LSW1", port=2000, ok=True)
+    rl.event("verify", session_id=sid, request_id=rid, name="LSW1", pct=100.0)
+    rows = rl.read_events(sid)
     assert [r["kind"] for r in rows] == ["device_probe", "verify"]
-    # 每条都自动盖了时间戳、序号与会话名
+    # 每条都自动盖了时间戳、event_id、会话/请求身份；seq 读取时按行序降级生成
     assert rows[0]["name"] == "LSW1"
-    assert "ts" in rows[0] and rows[0]["seq"] == 1 and rows[1]["seq"] == 2
-    assert rows[0]["session"] == "测试会话"
+    assert "ts" in rows[0]
+    assert rows[0]["seq"] == 1 and rows[1]["seq"] == 2
+    assert rows[0]["session_id"] == sid and rows[0]["request_id"] == rid
+    assert re_is_hex(rows[0]["event_id"])
+    assert rows[0]["event_id"] != rows[1]["event_id"]
+
+
+def re_is_hex(value: str, length: int = 32) -> bool:
+    if not isinstance(value, str) or len(value) != length:
+        return False
+    return all(c in "0123456789abcdef" for c in value)
 
 
 def test_log_step_truncates_long_output(isolated_log):
     """设备回显可能上千行，落盘要截断，避免日志文件失控。"""
-    rl.set_session("t")
-    row = rl.log_step(round_no=1, name="exec_telnet_command",
+    sid, rid = _sid(), uuid.uuid4().hex
+    row = rl.log_step(session_id=sid, request_id=rid, round_no=1,
+                      name="exec_telnet_command",
                       args={"command": "display current-configuration"},
                       output="x" * 9000)
     assert len(row["output"]) == 4000
@@ -53,45 +67,45 @@ def test_log_step_truncates_long_output(isolated_log):
 
 
 def test_read_session_roundtrip(isolated_log):
-    rl.set_session("s1")
-    rl.log_step(round_no=1, name="toolA", args={}, output="o1")
-    rl.log_step(round_no=2, name="toolB", args={}, output="o2")
-    import datetime
-    today = datetime.date.today().isoformat()
-    rows = rl.read_session(today, "s1")
+    sid, rid = _sid(), uuid.uuid4().hex
+    rl.log_step(session_id=sid, request_id=rid, round_no=1, name="toolA", args={}, output="o1")
+    rl.log_step(session_id=sid, request_id=rid, round_no=2, name="toolB", args={}, output="o2")
+    rows = rl.read_session(sid, TODAY)
     assert [r["tool"] for r in rows] == ["toolA", "toolB"]
+    assert [r["seq"] for r in rows] == [1, 2]
 
 
 def test_read_session_missing_returns_empty(isolated_log):
-    import datetime
-    rows = rl.read_session(datetime.date.today().isoformat(), "不存在的会话")
-    assert rows == []
+    assert rl.read_session("不存在的会话", TODAY) == []
+
+
+def test_read_session_isolated_by_session(isolated_log):
+    """A、B 两个会话显式身份写入，文件独立、互不串味。"""
+    a, b = _sid(), _sid()
+    rl.log_step(session_id=a, request_id="r1", round_no=1, name="toolA", args={}, output="A")
+    rl.log_step(session_id=b, request_id="r2", round_no=1, name="toolB", args={}, output="B")
+    assert [r["tool"] for r in rl.read_session(a, TODAY)] == ["toolA"]
+    assert [r["tool"] for r in rl.read_session(b, TODAY)] == ["toolB"]
 
 
 def test_list_sessions_excludes_events(isolated_log):
-    """会话列表来自 <会话>.jsonl，`.events.jsonl` 是附属文件不算独立会话。
-
-    labA 只有 events（没用过 log_step）时不会出现在列表里——这是刻意的：
-    列表语义是「会话名」，不是「文件存在」。
-    """
-    rl.set_session("labA")
-    rl.event("x", a=1)
-    rl.set_session("labB")
-    rl.log_step(round_no=1, name="t", args={}, output="o")
-    import datetime
-    names = rl.list_sessions(datetime.date.today().isoformat())
-    assert "labB" in names
-    assert not any(n.endswith(".events") for n in names), "事件的 .events 后缀不应作为会话名出现"
-    assert "labA" not in names, "只有 events 的会话不进列表"
+    """会话列表来自 <会话>.jsonl，`.events.jsonl` 是附属文件不算独立会话。"""
+    lab_a, lab_b = _sid(), _sid()
+    rl.event("x", session_id=lab_a, request_id="r", a=1)
+    rl.log_step(session_id=lab_b, request_id="r", round_no=1, name="t", args={}, output="o")
+    names = rl.list_sessions(TODAY)
+    assert lab_b in names
+    assert not any(n.endswith(".events") for n in names)
+    assert lab_a not in names, "只有 events 的会话不进列表"
 
 
 def test_disabled_switch_writes_nothing(isolated_log, monkeypatch):
     """NETWORKCLAW_RUNLOG=0 时不再落盘（但函数仍返回记录，便于调用方复用）。"""
     monkeypatch.setenv("NETWORKCLAW_RUNLOG", "0")
-    rl.set_session("off")
-    row = rl.event("device_probe", name="LSW1")
+    sid = _sid()
+    row = rl.event("device_probe", session_id=sid, request_id="r", name="LSW1")
     assert row["kind"] == "device_probe"          # 返回值照给
-    assert not rl.events_path().exists(), "关闭后不应创建文件"
+    assert not rl.events_path(sid).exists(), "关闭后不应创建文件"
 
 
 def test_enabled_default_true(isolated_log, monkeypatch):
@@ -111,10 +125,43 @@ def test_log_call_captures_summary_not_full_prompt(isolated_log):
         think_chunks = answer_chunks = 0
         usage = {"total_tokens": 10}
 
-    rl.set_session("c")
-    row = rl.log_call(messages=[{"role": "system", "content": "S" * 5000}],
+    sid, rid = _sid(), uuid.uuid4().hex
+    row = rl.log_call(session_id=sid, request_id=rid,
+                      messages=[{"role": "system", "content": "S" * 5000}],
                       result=R(), elapsed=1.234)
     assert row["kind"] == "llm_call"
     assert row["messages"][0]["len"] == 5000
     assert len(row["messages"][0]["head"]) == 400    # 只留头部
     assert row["elapsed_s"] == 1.23
+
+
+def test_missing_event_id_line_is_reported_not_swallowed(isolated_log):
+    """旧格式（缺 event_id）或损坏行：跳过 + corrupt_lines 诊断，不静默吞。"""
+    sid = _sid()
+    fp = rl.session_path(sid)
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    fp.write_text(
+        json.dumps({"kind": "tool_step", "tool": "legacy", "session": sid}) + "\n"
+        + '{"kind": "tool_step", "tool": "half"\n' + "\n",  # 半行损坏
+        encoding="utf-8",
+    )
+    rows = rl.read_session(sid, TODAY)
+    assert rows == [], "缺 event_id / 解析失败的行都应被隔离"
+    assert len(rows.corrupt_lines) == 2
+    reasons = [c["reason"] for c in rows.corrupt_lines]
+    assert "missing_event_id" in reasons
+    assert "json_decode_error" in reasons
+    assert all(c["lineno"] >= 1 and c["raw_prefix"] for c in rows.corrupt_lines)
+
+
+def test_overlong_payload_is_bounded(isolated_log):
+    """超长 payload 触发截断（64KiB 上限），event_id 仍在，读取端能正常解析。"""
+    sid = _sid()
+    rl.log_step(session_id=sid, request_id="r", round_no=1, name="big",
+                args={"command": "x" * (100 * 1024)}, output="y" * (100 * 1024))
+    rows = rl.read_session(sid, TODAY)
+    assert len(rows) == 1
+    assert rows[0]["event_id"]
+    assert rows[0].get("truncated") is True
+    fp = rl.session_path(sid)
+    assert fp.stat().st_size <= rl.MAX_LINE_BYTES + 1024

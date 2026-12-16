@@ -162,6 +162,7 @@ async def chat_loop(hub: McpHub, mode: str, show_thinking: bool, stream: bool,
                     parallel_providers: list[str] | None = None,
                     images: list[str] | None = None,
                     routing_mode: str = "", cloud_allowed: bool | None = None,
+                    session: str = "",
                     ) -> list[tuple[str, str, str]]:
     """交互式对话循环，返回本次会话记录"""
     records: list[tuple[str, str, str]] = []   # [(mode, question, answer)]
@@ -424,6 +425,8 @@ async def chat_loop(hub: McpHub, mode: str, show_thinking: bool, stream: bool,
                 parallel=parallel, stream=stream, on_log=print,
                 on_confirmation=request_confirmation,
                 routing_mode=routing_mode, cloud_allowed=cloud_allowed,
+                # fixplan6 Phase 2：CLI 显式提供会话，运行日志不再依赖进程级指针。
+                session=session,
             )
             answer = result.answer
             if result.meta.get("kind") in ("agent", "plan"):
@@ -568,6 +571,7 @@ async def main():
                 parallel_providers=parallel_providers, images=images,
                 routing_mode=args.route_mode or "",
                 cloud_allowed=False if args.no_cloud else None,
+                session=chat_sid,
             )
             if records:
                 print(f"\n会话已自动保存：{save_session(records)}")

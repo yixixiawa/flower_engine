@@ -147,19 +147,13 @@ def set_session(sid: str) -> Path:
 
 
 def use_session(sid: str) -> Path:
-    """一步切换「技能 + 运行日志」到同一会话（GUI 切会话 / CLI 启动 / 实验切题用）。
+    """切换会话的技能目录与展示层指针（GUI 切会话 / CLI 启动 / 实验切题用）。
 
-    运行日志与技能分开两个模块管理，但**必须是同一个 sid**：否则「本对话的
-    设备记忆」会被拆成两半，检索摘要时对不上。
+    fixplan6 Phase 2：不再同步 ``run_log.set_session``——日志已无进程级会话指针，
+    身份由每个请求从冻结的 RequestContext 显式传入。这里只负责技能目录与展示层，
+    避免 GUI 切会话时把正在跑的日志身份带偏。
     """
-    d = set_session(sid)
-    try:
-        from core import run_log
-
-        run_log.set_session(sid)
-    except Exception:
-        pass          # 日志模块不可用不能阻断技能切换
-    return d
+    return set_session(sid)
 
 
 def current() -> str:

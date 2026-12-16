@@ -57,7 +57,7 @@ def patch_llm(monkeypatch):
         calls = []
 
         def fake_stream_chat(messages, tools=None, show_thinking=True, provider=None,
-                             on_think=None, on_answer=None):
+                             on_think=None, on_answer=None, **kwargs):
             idx = len(calls)
             system = messages[0]["content"] if messages else ""
             calls.append({"messages": [dict(m) for m in messages], "system": system})
@@ -226,7 +226,7 @@ async def test_concurrent_requests_one_cancelled_other_completes(monkeypatch):
     state = {"calls": 0}
 
     def fake_stream(messages, tools=None, show_thinking=True, provider=None,
-                    on_think=None, on_answer=None):
+                    on_think=None, on_answer=None, **kwargs):
         state["calls"] += 1
         if state["calls"] == 1:
             return FakeResult(content="", tool_calls=[_tool_call({"command": "display"})])

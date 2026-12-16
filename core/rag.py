@@ -220,7 +220,7 @@ def _run_log_digests(session_id: str, limit_sessions: int = 40) -> list[str]:
     for delta in range(3):                   # 只取最近 3 天
         day = (today - datetime.timedelta(days=delta)).isoformat()
         try:
-            rows = run_log.read_session(day, sid)
+            rows = run_log.read_session(sid, day)
         except Exception:
             continue
         digest = _digest_session(day, sid, rows)

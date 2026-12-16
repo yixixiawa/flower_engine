@@ -48,10 +48,12 @@ def use(sid: str) -> str:
 def test_run_log_digests_isolated_by_explicit_session():
     """A/B 交错：摘要只认显式 session_id，空身份不回退全局。"""
     use("会话A")
-    run_log.log_step(round_no=1, name="exec_telnet_command",
+    run_log.log_step(session_id="会话A", request_id="r1", round_no=1,
+                     name="exec_telnet_command",
                      args={"command": "vlan 10"}, output="ok")
     use("会话B")
-    run_log.log_step(round_no=1, name="exec_telnet_command",
+    run_log.log_step(session_id="会话B", request_id="r2", round_no=1,
+                     name="exec_telnet_command",
                      args={"command": "vlan 20"}, output="ok")
 
     a = rag._run_log_digests("会话A")
@@ -150,7 +152,8 @@ def test_cli_compat_boundaries():
     from core import data_report
 
     use("会话A")
-    run_log.log_step(round_no=1, name="exec_telnet_command",
+    run_log.log_step(session_id="会话A", request_id="r1", round_no=1,
+                     name="exec_telnet_command",
                      args={"command": "vlan 10"}, output="ok")
     assert rag.load_chunks("") is not None   # 不抛异常，且不注入日志摘要
     assert rag._run_log_digests("") == []

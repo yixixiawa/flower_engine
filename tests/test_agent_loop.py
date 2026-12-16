@@ -63,7 +63,7 @@ def patch_llm(monkeypatch):
         calls = []
 
         def fake_stream_chat(messages, tools=None, show_thinking=True, provider=None,
-                             on_think=None, on_answer=None):
+                             on_think=None, on_answer=None, **kwargs):
             calls.append({"messages": [dict(m) for m in messages], "tools": tools})
             idx = min(len(calls) - 1, len(script) - 1)
             return script[idx]

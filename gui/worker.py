@@ -518,12 +518,9 @@ class AgentWorker(QThread):
         error_text = ""
         cancel_text = ""
 
-        # 运行日志按会话归档：run_log 的会话是进程级指针，GUI 一切会话就会漂。
-        # 本轮开始时钉住自己的 sid（Worker 串行执行，不会互相踩）。
-        with contextlib.suppress(Exception):
-            from core import run_log
-
-            run_log.set_session(sid)
+        # fixplan6 Phase 2：运行日志不再靠进程级 set_session 切换。身份随
+        # request_ctx（冻结）经 Agent → stream_chat → run_log 显式传递，GUI 切会话
+        # 不会影响正在跑的请求落盘归属。
 
         self._emit(EventType.REQUEST_STARTED,
                    {"question": text, "mode": mode, "provider": pname,

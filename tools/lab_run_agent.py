@@ -30,6 +30,7 @@ import os
 import re
 import sys
 import time
+import uuid
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -149,7 +150,8 @@ def key_commands(lines: list[str]) -> list[str]:
 
 # ---------------------------------------------------------------- 设备探测
 
-def probe_devices(devices: list[dict], host: str = HOST) -> list[dict]:
+def probe_devices(devices: list[dict], host: str = HOST, *,
+                  session_id: str = "", request_id: str = "") -> list[dict]:
     """逐台 Telnet 登录并取版本/初始配置，确定「设备到底起来没有」。"""
     rows = []
     for d in devices:
@@ -159,8 +161,8 @@ def probe_devices(devices: list[dict], host: str = HOST) -> list[dict]:
         p = probe_tcp(host, d["port"], timeout=3)
         if not p.get("ok"):
             row["detail"] = f"端口未开放（{p.get('error', '')}）"
-            run_log.event("device_probe", name=d["name"], port=d["port"], ok=False,
-                          detail=row["detail"])
+            run_log.event("device_probe", session_id=session_id, request_id=request_id,
+                          name=d["name"], port=d["port"], ok=False, detail=row["detail"])
             rows.append(row)
             continue
         for attempt in (1, 2, 3):
@@ -181,7 +183,8 @@ def probe_devices(devices: list[dict], host: str = HOST) -> list[dict]:
                     s.close()
                 except Exception:  # noqa: BLE001
                     pass
-        run_log.event("device_probe", name=d["name"], port=d["port"],
+        run_log.event("device_probe", session_id=session_id, request_id=request_id,
+                      name=d["name"], port=d["port"],
                       model=d["model"], ok=row["reachable"], detail=row["detail"])
         rows.append(row)
     return rows
@@ -202,7 +205,8 @@ def device_config(name: str, port: int, host: str = HOST,
             pass
 
 
-def snapshot(doc: dict, host: str = HOST) -> dict[str, str]:
+def snapshot(doc: dict, host: str = HOST, *,
+             session_id: str = "", request_id: str = "") -> dict[str, str]:
     """配置前的配置快照。
 
     必须拍这一张：很多实验包在设备里**预置了参考答案**（vrpcfg.zip / .model），
@@ -215,7 +219,8 @@ def snapshot(doc: dict, host: str = HOST) -> dict[str, str]:
             out[d["name"]] = device_config(d["name"], d["port"], host=host)
         except Exception as e:  # noqa: BLE001
             out[d["name"]] = ""
-            run_log.event("snapshot_fail", name=d["name"], port=d["port"],
+            run_log.event("snapshot_fail", session_id=session_id, request_id=request_id,
+                          name=d["name"], port=d["port"],
                           error=f"{type(e).__name__}: {e}"[:160])
     return out
 
@@ -401,7 +406,8 @@ def _hit(flat_cfg: str, keys: list[str]) -> tuple[int, list[str]]:
     return hit, missing
 
 
-def verify(doc: dict, host: str = HOST, before: dict[str, str] | None = None) -> list[dict]:
+def verify(doc: dict, host: str = HOST, before: dict[str, str] | None = None, *,
+           session_id: str = "", request_id: str = "") -> list[dict]:
     """逐台比对：参考答案里的关键配置行，是否出现在设备 running-config 里。
 
     同时算「配置前的命中数」——设备预置了答案时，净提升（hit - hit_before）
@@ -430,7 +436,8 @@ def verify(doc: dict, host: str = HOST, before: dict[str, str] | None = None) ->
             row["hit_before"], _ = _hit(re.sub(r"\s+", " ", before[d["name"]]), keys)
         row["net"] = row["hit"] - row["hit_before"]
         pct = round(row["hit"] * 100 / max(1, row["total"]), 1)
-        run_log.event("verify", name=d["name"], port=d["port"],
+        run_log.event("verify", session_id=session_id, request_id=request_id,
+                      name=d["name"], port=d["port"],
                       hit=row["hit"], total=row["total"], pct=pct,
                       hit_before=row["hit_before"], net=row["net"],
                       missing=row["missing"])
@@ -513,7 +520,11 @@ async def run_lab(num: str, host: str = HOST, rounds: int = 40,
     # 这样实验 A 给 SW1 踩的坑不会渗进实验 B（跑批量实验时尤其重要）。
     lab_sid = make_sid(num, doc["name"])
     session_skills.use_session(lab_sid)
-    run_log.event("lab_start", num=num, name=doc["name"], host=host,
+    # fixplan6 Phase 2：实验用一次运行的 request_id 作显式身份，逐次传入，
+    # 不依赖 run_log 全局指针；各子函数收到的都是同一份身份。
+    lab_req = uuid.uuid4().hex
+    run_log.event("lab_start", session_id=lab_sid, request_id=lab_req,
+                  num=num, name=doc["name"], host=host,
                   devices=[d["name"] for d in doc["devices"]])
 
     up_log = ""
@@ -551,18 +562,20 @@ async def run_lab(num: str, host: str = HOST, rounds: int = 40,
         up_log = buf.getvalue()
 
     print("[设备探测]")
-    probe_rows = probe_devices(doc["devices"], host=host)
+    probe_rows = probe_devices(doc["devices"], host=host,
+                               session_id=lab_sid, request_id=lab_req)
     for r in probe_rows:
         print(f"  {r['name']:6} {r['model']:8} :{r['port']}  "
               f"{'OK' if r['reachable'] else 'FAIL'}  {r['detail'][:90]}")
     ready = [r for r in probe_rows if r["reachable"]]
     if not ready:
-        run_log.event("lab_abort", num=num, reason="没有可达设备")
+        run_log.event("lab_abort", session_id=lab_sid, request_id=lab_req,
+                      num=num, reason="没有可达设备")
         return {"num": num, "name": doc["name"], "ok": False,
                 "reason": "没有可达设备", "probe": probe_rows}
 
     print("[配置前快照] 记录设备初始配置（很多实验开机就自带答案，不记会误判）")
-    before = snapshot(doc, host=host)
+    before = snapshot(doc, host=host, session_id=lab_sid, request_id=lab_req)
     for name, cfg in before.items():
         print(f"  {name:6} {len(cfg):5} 字符 {'(空/失败)' if not cfg else ''}")
 
@@ -583,14 +596,16 @@ async def run_lab(num: str, host: str = HOST, rounds: int = 40,
           f"{model_out.get('elapsed', 0)}s")
 
     print("[验收比对]")
-    verify_rows = verify(doc, host=host, before=before)
+    verify_rows = verify(doc, host=host, before=before,
+                         session_id=lab_sid, request_id=lab_req)
     for r in verify_rows:
         if r["total"]:
             print(f"  {r['name']:6} {r['hit']}/{r['total']}  "
                   f"(配置前 {r['hit_before']}，净 {r['net']:+d})  缺失 {len(r['missing'])} 项")
 
     fp = write_report(doc, probe_rows, model_out, verify_rows, up_log)
-    run_log.event("lab_done", num=num, name=doc["name"], report=str(fp))
+    run_log.event("lab_done", session_id=lab_sid, request_id=lab_req,
+                  num=num, name=doc["name"], report=str(fp))
     print(f"[报告] {fp}")
     # 数据报告导出：把本次实验的整个工作流（设备技能 + 命令历史 + 逐轮工具调用 +
     # 验收结论）汇总成一份自包含文件。失败不影响实验结论，只提示。

@@ -200,11 +200,18 @@ def test_current_defaults_when_nothing_set():
     assert ss.current() == ss.DEFAULT_SID
 
 
-def test_use_session_syncs_run_log():
-    """技能与运行日志必须是同一个 sid，否则「本对话的记忆」被拆成两半。"""
+def test_use_session_no_longer_touches_run_log():
+    """fixplan6 Phase 2：run_log 已无全局会话指针，use_session 只切技能目录。
+
+    旧实现靠 set_session 同步两个模块的 sid；新实现由每个请求从冻结 ctx 显式
+    传身份。因此 use_session 之后 run_log 不应再暴露任何进程级会话状态。
+    """
     use("对话A")
-    assert run_log.session() == "对话A"
-    assert run_log.path().is_relative_to(run_log.LOG_ROOT)
+    assert ss.current() == "对话A"
+    assert not hasattr(run_log, "set_session")
+    assert not hasattr(run_log, "session")
+    assert not hasattr(run_log, "_session")
+    assert not hasattr(run_log, "_seq")
 
 
 # ---------------------------------------------------------------- 清单与总览
@@ -380,11 +387,13 @@ def test_run_log_digests_scoped_to_current_session():
     """运行日志摘要只取当前会话——别处对话发生过什么不该渗进来。"""
     from core import rag
     use("对话A")
-    run_log.log_step(round_no=1, name="exec_telnet_command",
+    run_log.log_step(session_id="对话A", request_id="r1", round_no=1,
+                     name="exec_telnet_command",
                      args={"command": "vlan 10"}, output="ok")
     assert any("vlan 10" in d for d in rag._run_log_digests("对话A"))
     use("对话B")
-    run_log.log_step(round_no=1, name="exec_telnet_command",
+    run_log.log_step(session_id="对话B", request_id="r2", round_no=1,
+                     name="exec_telnet_command",
                      args={"command": "vlan 20"}, output="ok")
     digests = rag._run_log_digests("对话B")
     assert any("vlan 20" in d for d in digests)

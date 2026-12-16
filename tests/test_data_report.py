@@ -50,10 +50,12 @@ def _seed(sid: str, manual=True, cmd="display version"):
     dm.append_history("LSW1", cmd, "ok", transport="telnet",
                       target="192.168.1.179", executed=True)
     dm.append_history("LSW1", "bad-cmd", "Error", executed=False)
-    run_log.log_step(round_no=1, name="exec_telnet_command",
+    run_log.log_step(session_id=sid, request_id="test-request", round_no=1,
+                     name="exec_telnet_command",
                      args={"command": cmd, "host": "192.168.1.179", "port": 2000},
                      output="<LSW1>display version\nVRP (R) software\n" + "x" * 900)
-    run_log.event("device_probe", name="LSW1", port=2000, ok=True)
+    run_log.event("device_probe", session_id=sid, request_id="test-request",
+                  name="LSW1", port=2000, ok=True)
 
 
 # ---------------------------------------------------------------- 采集

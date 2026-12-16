@@ -355,7 +355,8 @@ def _stream_once(messages: list[dict], prov: Provider, tools: list[dict] | None,
                  on_think: "Callable[[str], None] | None",
                  on_answer: "Callable[[str], None] | None",
                  state: dict, fallback_from: str = "",
-                 key_slot: str = "主") -> ChatResult:
+                 key_slot: str = "主", session_id: str = "",
+                 request_id: str = "") -> ChatResult:
     """对一个具体提供方（已绑好密钥）跑一次流式请求。
 
     `state["emitted"]` 记账「已经吐给用户多少片」：中途失败时上层据此判断能否
@@ -492,7 +493,8 @@ def _stream_once(messages: list[dict], prov: Provider, tools: list[dict] | None,
         note = f"fallback_from={fallback_from}" if fallback_from else ""
         if key_slot == "备用":
             note = (note + " " if note else "") + "key=备用"
-        run_log.log_call(messages=messages, result=result,
+        run_log.log_call(session_id=session_id, request_id=request_id,
+                         messages=messages, result=result,
                          elapsed=time.time() - _started, note=note)
     except Exception:
         pass  # 日志绝不能影响主流程
@@ -505,7 +507,8 @@ def stream_chat(messages: list[dict], tools: list[dict] | None = None,
                 provider: str | Provider | None = None,
                 on_think: "Callable[[str], None] | None" = None,
                 on_answer: "Callable[[str], None] | None" = None,
-                allow_fallback: bool = True) -> ChatResult:
+                allow_fallback: bool = True, session_id: str = "",
+                request_id: str = "") -> ChatResult:
     """流式对话调用（支持本地与云端提供方，失败时自动降级）。
 
     Args:
@@ -521,6 +524,9 @@ def stream_chat(messages: list[dict], tools: list[dict] | None = None,
         on_answer: 回答片段的回调（GUI 用），语义同上
         allow_fallback: 是否允许在主提供方失败时自动换「备用 Key / 备用提供方」。
                   单次任务里显式指定了提供方且希望严格报错时可置 False。
+        session_id / request_id: fixplan6 Phase 2 运行日志身份，由 Agent 从冻结的
+                  RequestContext 透传；缺省为空表示 CLI / 辅助调用（日志安全落到
+                  default），本模块绝不读进程级会话指针。
 
     Returns:
         ChatResult：最终回答文本、模型请求的工具调用、token 统计、提供方与模型名；
@@ -550,7 +556,8 @@ def stream_chat(messages: list[dict], tools: list[dict] | None = None,
                                   # 换 Key 不算换家：只有提供方真的换了才记 fallback_from
                                   fallback_from=(prov.name
                                                  if idx and cand.name != prov.name else ""),
-                                  key_slot=slot or "主")
+                                  key_slot=slot or "主",
+                                  session_id=session_id, request_id=request_id)
         except ProviderError as e:
             if state["emitted"]:
                 # 已经流给用户看了：换模型重来会把两段回答拼在一起，只能如实报错
