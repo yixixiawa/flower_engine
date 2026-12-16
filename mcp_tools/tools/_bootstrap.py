@@ -39,3 +39,19 @@ def relpath(path: str) -> str:
         return Path(path).resolve().relative_to(PROJECT_ROOT).as_posix()
     except (ValueError, OSError):
         return path
+
+
+def require_session(session: str, action: str) -> str:
+    """MCP 会话类工具：会话必须显式给出，禁止无 session 回退全局快照。
+
+    返回空串表示通过；非空为给模型/用户看的可读拒绝文案，工具据此直接 return。
+
+    设计依据（fixplan6 Phase 3）：拓扑快照的「全局路径」只服务 CLI（无会话上下文），
+    MCP 请求一律绑定具体会话。若允许 MCP 在 session 为空时读全局，A 会话就能读到
+    别的会话/CLI 残留的拓扑，正是要消除的串味。正常路径由 client 从冻结 ctx 可信
+    注入 session，必非空；这里拦的是绕过 client 的直接调用与异常路径。
+    """
+    if str(session or "").strip():
+        return ""
+    return (f"缺少会话标识：{action}必须绑定具体会话（session 由客户端可信注入），"
+            "不能读取全局快照；全局路径仅供 CLI 使用。")

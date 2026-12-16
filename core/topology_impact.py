@@ -14,18 +14,9 @@
 from __future__ import annotations
 
 from core.topology_facts import (HIGH_CONFIDENCE_EVIDENCE, SnapshotUnavailable,
-                                 SnapshotUntrusted, TopoFacts, load_facts)
+                                 SnapshotUntrusted, TopoFacts, load_facts,
+                                 worst_confidence)
 from core.topology_graph import TopologyGraph
-
-#: 整体置信度排序（报告里取最低的那个）
-_RANK = {"high": 3, "medium": 2, "low": 1}
-
-
-def _worst(*levels: str) -> str:
-    valid = [lv for lv in levels if lv]
-    if not valid:
-        return "medium"
-    return min(valid, key=lambda lv: _RANK.get(lv, 0))
 
 
 def _reach_to_roots(graph: TopologyGraph, roots: list[str], *,
@@ -192,7 +183,7 @@ def device_impact(device: str, session: str = "",
                         "reason": "目标本身是唯一上行根，移除后没有参照点，"
                                   "「受影响」只能说明它与最大分量的关系"})
 
-    confidence = _worst(
+    confidence = worst_confidence(
         graph.facts.confidence_floor(),
         "high" if confirmed else "medium",
     )
@@ -355,7 +346,7 @@ def link_impact(a_device: str, b_device: str, session: str = "",
         "relation_codes": list(direction.get("codes", [])),
         "components_before": components_before,
         "components_after": components_after,
-        "confidence": _worst(graph.facts.confidence_floor(),
+        "confidence": worst_confidence(graph.facts.confidence_floor(),
                              "high" if links and links[0].get("a_if")
                              and links[0].get("evidence") in HIGH_CONFIDENCE_EVIDENCE
                              else "medium"),

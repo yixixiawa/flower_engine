@@ -59,6 +59,12 @@ def resource_dir() -> Path:
 
 
 BASE_DIR = app_dir()
+
+# 拓扑泛洪发现的全局快照路径（唯一真值源）。
+# 会话隔离快照另走 session_skills.session_dir(sid) / "topology_discovered.json"，
+# 不受本常量影响。历史模块 topology_flood / topology_model 曾各自重复定义同一路径，
+# 统一到这里；CLI 全局读取、monkeypatch 仍可通过各模块导出的 SNAPSHOT_PATH 别名访问。
+TOPOLOGY_SNAPSHOT_PATH = BASE_DIR / "data" / "topology_discovered.json"
 RESOURCE_DIR = resource_dir()
 
 # 首次运行需要释放到 BASE_DIR 的种子资源（相对路径；存在则不覆盖，保护用户改动）

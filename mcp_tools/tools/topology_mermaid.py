@@ -14,6 +14,9 @@ def topology_mermaid(direction: str = "TD", session: str = "") -> str:
         direction: 布局方向，TD（上下，默认）/ LR（左右）/ BT / RL
         session: 会话标识（由客户端可信注入），只读本会话的拓扑快照
     """
+    if err := _bootstrap.require_session(session, "生成拓扑图"):
+        return err
+
     from core import topology_flood
 
     topo = topology_flood.load_snapshot(session=session)

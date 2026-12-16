@@ -40,6 +40,7 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
 from core.paths import BASE_DIR
+from core.paths import TOPOLOGY_SNAPSHOT_PATH as SNAPSHOT_PATH  # 唯一真值源在 core.paths
 
 # 泛洪用的只读命令（全部 display/show，命中 command_guard 的 allow 级）
 # 顺序有讲究：先拿身份，再拿邻居，最后兜底
@@ -55,8 +56,6 @@ FLOOD_COMMANDS: dict[str, str] = {
     "cdp": "show cdp neighbors detail",
     "arp_cisco": "show ip arp",
 }
-
-SNAPSHOT_PATH = BASE_DIR / "data" / "topology_discovered.json"
 
 DEFAULT_WORKERS = 4
 DEFAULT_TIMEOUT = 25.0

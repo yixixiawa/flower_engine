@@ -17,6 +17,9 @@ def get_topology_snapshot(session: str = "") -> str:
     Args:
         session: 会话标识（由客户端可信注入），只读本会话的巡检快照
     """
+    if err := _bootstrap.require_session(session, "读取拓扑巡检快照"):
+        return err
+
     from core import auto_topology
 
     snap = auto_topology.load_snapshot(session=session)

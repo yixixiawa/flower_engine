@@ -13,9 +13,7 @@ from __future__ import annotations
 import json
 import re
 
-from core.paths import BASE_DIR
-
-SNAPSHOT_PATH = BASE_DIR / "data" / "topology_discovered.json"
+from core.paths import TOPOLOGY_SNAPSHOT_PATH as SNAPSHOT_PATH  # 唯一真值源在 core.paths
 
 
 def session_snapshot_path(sid: str):

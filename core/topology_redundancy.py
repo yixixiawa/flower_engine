@@ -14,20 +14,14 @@
 from __future__ import annotations
 
 from core.topology_facts import (HIGH_CONFIDENCE_EVIDENCE, SnapshotUnavailable,
-                                 SnapshotUntrusted, TopoFacts, load_facts)
+                                 SnapshotUntrusted, TopoFacts, load_facts,
+                                 worst_confidence)
 from core.topology_graph import TopologyGraph
-
-RANK = {"high": 3, "medium": 2, "low": 1}
 
 LIMITATIONS = (
     "仅基于拓扑连通性推理：未计算 STP 阻塞状态、路由开销/策略、链路带宽与负载，"
     "结论需要人工核对配置后使用",
 )
-
-
-def _worst(*levels: str) -> str:
-    valid = [lv for lv in levels if lv]
-    return min(valid, key=lambda lv: RANK.get(lv, 0)) if valid else "medium"
 
 
 def _path_evidence(graph: TopologyGraph, path: dict) -> dict:
@@ -171,7 +165,7 @@ def analyze(session: str = "", focus: str = "",
         "partition_risk": partition_risk,
         "direction_status": direction["status"],
         "relation_codes": list(direction.get("codes", [])),
-        "confidence": _worst(graph.facts.confidence_floor(),
+        "confidence": worst_confidence(graph.facts.confidence_floor(),
                              "high" if redundant and all(r["verified"] for r in redundant)
                              else "medium"),
         "warnings": list(graph.facts.warnings),

@@ -16,6 +16,9 @@ def topology_summary(session: str = "") -> str:
     Args:
         session: 会话标识（由客户端可信注入），只读本会话的拓扑快照
     """
+    if err := _bootstrap.require_session(session, "读取拓扑摘要"):
+        return err
+
     from core import topology_flood
 
     topo = topology_flood.load_snapshot(session=session)

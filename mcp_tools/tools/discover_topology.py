@@ -68,6 +68,9 @@ def discover_topology(workers: int = 4, timeout: float = 25.0,
         devices: 只探测指定设备（逗号分隔，如 "SW1,SW2"）。留空探测本会话工作区的全部 Telnet 设备
         session: 会话标识（由客户端可信注入），设备作用域与快照归属都按它隔离
     """
+    if err := _bootstrap.require_session(session, "拓扑泛洪发现"):
+        return err
+
     from core import topology_flood
 
     devs = _devices_for_flood(session)
@@ -96,26 +99,12 @@ def discover_topology(workers: int = 4, timeout: float = 25.0,
     report = topology_flood.render_text(topo)
     if len(report) > MAX_REPORT_CHARS:
         report = report[:MAX_REPORT_CHARS] + f"\n...（报告共 {len(report)} 字，已截断）"
+    # session 已由 require_session 强制非空；快照由 discover(session=) 写到会话目录，
+    # 不再读全局 current() 猜 sid，也不再双写全局副本（fixplan6 Phase 3）。
+    # CLI 全局快照入口是 python -m core.topology_flood，与本 MCP 工具路径明确分开。
     tail = ""
     if save:
-        if session:
-            # Phase 4：有 session 时快照已由 discover(session=) 写到会话目录，
-            # 不再用全局 current() 猜 sid——运行中请求的身份只认冻结 session。
-            snap = topology_flood.session_snapshot_path(session)
-            tail = (f"\n\n（已落盘到 {snap.name}（会话 {session}），"
-                    "下次可用 load_discovered_topology 复用）")
-        else:
-            # 无 session（旧调用 / CLI）：保持全局快照 + current() 副本的双写兼容
-            tail = ("\n\n（已落盘到 data/topology_discovered.json，"
-                    "下次可直接用 load_discovered_topology 复用）")
-            try:
-                from core.session_skills import current, session_dir
-
-                sid = current()
-                if sid:
-                    topology_flood.save_snapshot(
-                        topo, path=session_dir(sid) / "topology_discovered.json")
-                    tail += f"\n（本会话快照：session/{sid}/topology_discovered.json）"
-            except Exception:  # noqa: BLE001  会话副本失败不影响全局快照与报告
-                pass
+        snap = topology_flood.session_snapshot_path(session)
+        tail = (f"\n\n（已落盘到 {snap.name}（会话 {session}），"
+                "下次可用 load_discovered_topology 复用）")
     return report + tail

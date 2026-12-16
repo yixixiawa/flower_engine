@@ -62,6 +62,19 @@ RELATION_WARNING_CODES = frozenset({
 })
 
 
+def worst_confidence(*levels: str) -> str:
+    """取一组置信度里的最低档；空集回落 medium。
+
+    fixplan6 Phase 3：impact / redundancy 曾各有一个语义完全相同的 ``_worst()``
+    与 RANK 常量（取 min、空集回落 medium）。统一到信任模块这一个实现，
+    与 ``_CONFIDENCE_RANK``（low=1/medium=2/high=3）共用同一档位口径，
+    避免三处 rank 各改各的导致报告置信度漂移。
+    """
+    valid = [lv for lv in levels if lv]
+    return (min(valid, key=lambda lv: _CONFIDENCE_RANK.get(lv, 0))
+            if valid else "medium")
+
+
 def edge_key(a: str, b: str) -> tuple[str, str]:
     """无向边唯一键：全拓扑模块共用一个实现，方向判断必须查它。"""
     return tuple(sorted((str(a), str(b))))
