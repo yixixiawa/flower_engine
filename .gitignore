@@ -80,6 +80,14 @@ skills/
 .env
 config/llm.json
 .venv
-docs
 
-MD
+# ---------------- 文档：忽略运行期产物，放行需长期追踪的审计/规划/实施文档 ----------------
+# 注意 Git 语义：父目录被整体忽略时，子目录的 ! 放行不生效。
+# 因此这里用 docs/* / MD/* 只忽略「目录内容」，再逐级放行需要入库的目录。
+docs/*
+!docs/*.md
+!docs/audit/
+!docs/implementation/
+MD/*
+!MD/shchedule/
+!MD/reports/
