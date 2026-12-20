@@ -59,11 +59,18 @@
 
 ## 4. 测试命名红线（S4）
 
-- `pytest.ini` 定义了 `offline` 标记，但**真离线机制（6a 测试级 / 6b 环境级）尚未建立**。
-- 在未完成 6b（CI/容器层限制外部网络）之前：
-  - `-m "not integration"` 只能称**非集成回归**，不得简称"离线测试"；
-  - `CONTRIBUTING.md` 与报告中的"全量离线测试"等措辞须修正为"全量测试（含 integration）"。
-- 仅完成 6a 时，报告须写"测试级离线，未含环境级隔离"；**只有 6b 落地后**才允许称"离线测试"并让 CI 改用 `-m offline`。
+- **6b（环境级隔离）已落地**（2026-12-20，见 `MD/reports/phase_6b_environment_offline.md`）：
+  CI 在 `unshare -n` 的独立 network namespace 中运行 pytest，内核层切断外部网络；
+  `tools/verify_offline_env.py` 自检外部不可达后才跑测试。CI 口径已切到 `-m offline`。
+- **6a（测试级防护）仍未做**：socket guard / 禁外部 API client / 隔离环境变量尚未建立。
+  当前 `offline` 标记由 `tests/conftest.py` 的 collection hook 自动打在
+  「未打 integration」的用例上，该 hook **只做标记，不提供 6a 防护**。
+- 因此本报告体系中的口径统一为：
+  - `-m offline` 在 CI 上 = **离线测试（环境级隔离，测试级防护待补）**；是 S4 允许的命名。
+  - `-m "not integration"` 在本地 = **非集成回归**，与 CI 的 offline 集合等价但**没有**环境隔离，
+    本地报告不得称"离线测试"。
+  - 全量 `pytest` = **全量测试（含 integration）**，不得称"离线测试"。
+  - 6a 落地前，报告须如实写「环境级隔离已生效，测试级防护（socket guard / 环境变量隔离）未做」，不得宣称两层齐备。
 
 ## 5. 试跑要求
 

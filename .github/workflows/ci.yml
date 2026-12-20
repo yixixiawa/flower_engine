@@ -1,9 +1,14 @@
 name: CI
 
 # 守门两件事：
-#   ① 离线单元测试（tests/，用 `-m "not integration"` 排除依赖本地大模型 /
-#      Ollama / eNSP 实验包 / PyQt6 重环境的用例——标记注册在 pytest.ini）
+#   ① 离线测试（tests/，CI 用 `-m offline`；未打 integration 的用例由
+#      tests/conftest.py 的 collection hook 自动打 offline 标记，排除依赖
+#      本地大模型 / Ollama / eNSP 实验包 / PyQt6 重环境的用例）
 #   ② 知识库一致性校验（实验文档 ↔ 拓扑数据集，防「模型学到错的接口名」）
+#
+# 6b 环境级隔离：pytest 步骤在 `unshare -n` 的独立 network namespace 中执行，
+# 内核层切断外部网络，子进程 / 原生扩展 / 第三方工具的联网同样失败。
+# 这比 Python 层 socket guard 更强；6a 的测试级防护仍未做，勿混称。
 #
 # 注意：kb_consistency 依赖 data/ensp_labs 解析产物（knowledge/topology/ 与
 # knowledge/experiments/）。这两个目录已入库，所以 CI 上可直接校验；若它们缺失
@@ -69,11 +74,22 @@ jobs:
           fi
           exit $rc
 
-      # 只跑 offline 测试：纯离线、轻量级、零大体积依赖（模型 / 向量库 / 实验包
-      # / Qt 环境的用 integration 标记排除）。标记注册在 pytest.ini；
-      # 需要重环境的测试本地跑 `python -m pytest`（全量）验证。
-      - name: 运行离线单元测试
-        run: python -m pytest -m "not integration" -v
+      # 6b 环境级隔离验证：先确认隔离真的生效，再跑测试。
+      # 用 IP 而非域名做探测，避免 DNS 不可用被误当成隔离成功。
+      # 探测失败 = 隔离生效（脚本退出 0）；探测成功 = 隔离未生效（退出 1，CI 红）。
+      - name: 校验环境级网络隔离生效
+        run: sudo unshare -n -- python tools/verify_offline_env.py
+
+      # 纯离线轻量级用例：模型 / 向量库 / 实验包 / Qt 重环境的用例打 integration
+      # 标记，被 `-m offline` 排除。标记注册在 pytest.ini，自动打标在 conftest。
+      # `unshare -n` 全新 namespace 默认 lo 为 down，先启用回环，否则
+      # test_telnet_session 等用 127.0.0.1 起假设备的用例会失败。
+      - name: 运行离线测试（环境级隔离）
+        run: |
+          sudo unshare -n -- sh -c '
+            ip link set lo up 2>/dev/null || true
+            exec python -m pytest -m offline -v
+          '
 
       - name: 命令安全网关自检
         run: python -m core.command_guard

@@ -1,6 +1,6 @@
 # CI 离线测试依赖（精确版本锁定）
 #
-# 用途：.github/workflows/ci.yml 只装这一组依赖跑 -m "not integration" 的离线测试。
+# 用途：.github/workflows/ci.yml 只装这一组依赖，在 unshare -n 的环境级隔离里跑 -m offline 的离线测试。
 # 为什么单独成文件：requirements.txt 是运行期 pip freeze 全量（含 PyQt6 等重依赖），
 # 在 Linux CI 上又慢又容易因平台 wheel 差异失败；而未锁定的顶层依赖会让每次 CI
 # 装到不同版本，导致「本地绿、CI 红」不可复现。这里锁定的是本机 .venv（3.14.11）

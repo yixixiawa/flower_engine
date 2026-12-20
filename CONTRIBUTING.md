@@ -31,14 +31,16 @@
 
 ```bash
 .venv/Scripts/python.exe -m pytest                  # 全量测试（含 integration；用例数会变，别写死）
-.venv/Scripts/python.exe -m pytest -m "not integration"   # 非集成回归（CI 口径；不称"离线测试"）
+.venv/Scripts/python.exe -m pytest -m "not integration"   # 非集成回归（本地口径；无环境隔离，不称"离线测试"）
 python -m core.command_guard                      # 命令分级自检
 python -m mcp_tools.client                        # MCP 自检
 .venv/Scripts/python.exe -m py_compile main.py core/*.py mcp_tools/*.py tools/*.py
 ```
 
-> 命名红线：真离线机制（容器/CI 层限制外部网络）尚未建立，`-m "not integration"`
-> 只能称"非集成回归"。见 `docs/review_protocol.md` §4。
+> 命名口径（6b 已落地，见 `docs/review_protocol.md` §4）：CI 在 `unshare -n` 的独立
+> network namespace 中跑 `-m offline`，**环境级隔离已生效**，可称"离线测试"；
+> 本地 `-m "not integration"` 无环境隔离，只能称"非集成回归"。
+> 6a 的 socket guard / 外部 API 禁用 / 环境变量隔离**尚未建立**，勿宣称两层防护齐备。
 
 ## 变更审查协议
 

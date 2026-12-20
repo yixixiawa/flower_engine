@@ -18,6 +18,23 @@ if str(BASE) not in sys.path:
 from core import session_skills as ss  # noqa: E402
 
 
+def pytest_collection_modifyitems(items):
+    """为所有「非 integration」用例自动打 `offline` 标记（6b 口径配套）。
+
+    背景：pytest.ini 注册了 `offline` 标记，但全库零用例显式打标；6b 要求
+    CI 改用 `-m offline`，若直接切换会跑 0 个用例形成假绿。这里在收集阶段
+    按「未打 integration 即离线」自动打标，使 `-m offline` 与原有的
+    `-m "not integration"` 覆盖同一集合。
+
+    边界（重要）：本钩子**只做标记**，不提供 6a 的 socket guard、外部 API
+    禁用或环境变量隔离；真正的网络阻断由 6b 的 CI 层 network namespace
+    完成。两者职责分离，勿把本钩子当成测试级防护。
+    """
+    for item in items:
+        if item.get_closest_marker("integration") is None:
+            item.add_marker(pytest.mark.offline)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_session_roots(tmp_path, monkeypatch):
     monkeypatch.setattr(ss, "SESSIONS_DIR", tmp_path / "session")
