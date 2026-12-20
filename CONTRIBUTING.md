@@ -30,10 +30,25 @@
 ## 测试与验证
 
 ```bash
-.venv/Scripts/python.exe -m pytest                  # 全量离线测试（用例数会变，别在文档里写死）
+.venv/Scripts/python.exe -m pytest                  # 全量测试（含 integration；用例数会变，别写死）
+.venv/Scripts/python.exe -m pytest -m "not integration"   # 非集成回归（CI 口径；不称"离线测试"）
 python -m core.command_guard                      # 命令分级自检
 python -m mcp_tools.client                        # MCP 自检
 .venv/Scripts/python.exe -m py_compile main.py core/*.py mcp_tools/*.py tools/*.py
+```
+
+> 命名红线：真离线机制（容器/CI 层限制外部网络）尚未建立，`-m "not integration"`
+> 只能称"非集成回归"。见 `docs/review_protocol.md` §4。
+
+## 变更审查协议
+
+每次改动后按 `docs/review_protocol.md` 产出 9 项审查指标报告（写入 `MD/reports/`）。
+报告须声明比较基线 SHA、附客观指标命令原文；审查指标（Wrapper/重复逻辑/复杂度/风险）
+须给证据 + 人工结论，不得伪装成工具自动判定。
+函数增删统计用固定工具：
+
+```bash
+.venv/Scripts/python.exe -m tools.review_metrics functions <base>..HEAD
 ```
 
 测试数据读 **JSON 而非 xlsx**：等保规则原文存
