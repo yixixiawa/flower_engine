@@ -24,8 +24,10 @@
   不会出现「巡检成功但什么也没查」。
 - **配置采集失败不终止整条流程**（``on_failure="continue"``）：运维最需要看到的
   恰恰是「哪台设备没采到」，报告要能落盘；拓扑检查与报告照常执行。
-- **报告步骤排在最后**，且在流程跑完后由 :func:`run_patrol` 用**完整结果**
-  重写一次，确保报告里连「报告步骤」自己的状态也是准的。
+- **报告步骤排在最后**，其终态收尾由 :class:`~core.workflow_engine.WorkflowEngine`
+  的 ``_finalize_report`` 统一负责：engine.run() 返回前用完整结果重写报告草稿，
+  确保报告里连「报告步骤」自己的状态也是准的。:func:`run_patrol` 只负责组装 spec、
+  调用 engine 并返回结果/摘要，不重复写报告文件（fixplan6 Phase 4A）。
 
 无 Qt / 无网络依赖（网络只发生在动作内部，测试可替换动作）。
 """
@@ -115,9 +117,11 @@ def run_patrol(session: str = "", workspace_id: str | None = None,
                engine: WorkflowEngine | None = None,
                on_event=None, lab_mode: bool = False,
                timeout: float = DEFAULT_TIMEOUT) -> WorkflowResult:
-    """执行一次只读巡检，返回执行结果（报告已落盘，路径在 ``result.report_path``）。"""
-    from core import workflow_report
+    """执行一次只读巡检，返回执行结果（报告已落盘，路径在 ``result.report_path``）。
 
+    报告的终态收尾由 :meth:`core.workflow_engine.WorkflowEngine._finalize_report`
+    在 engine.run() 内部统一完成；本函数不再二次重写报告文件（fixplan6 Phase 4A）。
+    """
     spec = build_spec(session=session, workspace_id=workspace_id,
                       devices=devices, lab_mode=lab_mode, timeout=timeout)
     if context is None:
@@ -125,21 +129,8 @@ def run_patrol(session: str = "", workspace_id: str | None = None,
                                         workspace_id=spec.workspace_id,
                                         request_id=spec.request_id)
     engine = engine or default_engine()
-    result = engine.run(spec, context=context, approvals=approvals,
-                        on_event=on_event)
-
-    # 报告步骤只看到「它之前」的结果，跑完后用完整结果重写一次：
-    # 否则报告里连自己都会写成「执行中」，与最终状态不符。
-    if result.report_path:
-        try:
-            final = workflow_report.build(spec, result=result, context=context)
-            workflow_report.write(final, path=result.report_path)
-            workflow_report.write_json(final,
-                                       path=result.report_path.rsplit(".", 1)[0] + ".json")
-        except Exception as e:  # noqa: BLE001  重写失败不能吃掉主结果
-            result.error = (result.error + "；" if result.error else "") + \
-                f"报告补全失败：{type(e).__name__}: {e}"
-    return result
+    return engine.run(spec, context=context, approvals=approvals,
+                      on_event=on_event)
 
 
 def summarize(result: WorkflowResult) -> str:

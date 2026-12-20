@@ -523,7 +523,9 @@ class WorkflowEngine:
                     result.metadata["report_finalization_error"] = (
                         f"报告草稿不存在，保留其原始输出：{markdown_path}")
                     continue
-                report = workflow_report.build(spec, result=result)
+                # 与草稿生成（action_report）用同一组 build 参数：context 透传，
+                # 保证终态报告与草稿报告走完全相同的构建契约（fixplan6 Phase 4A）。
+                report = workflow_report.build(spec, result=result, context=context)
                 json_path = Path(str((row.output or {}).get("report_json") or
                                      markdown_path.with_suffix(".json")))
                 workflow_report.write(report, path=markdown_path)
