@@ -41,6 +41,9 @@ data/topology_snapshot.json
 data/topology_snapshot.md
 # 拓扑泛洪发现结果（由 core/topology_flood.py 运行时生成，重新探测即可复现）
 data/topology_discovered.json
+# Chroma 向量库（约 50MB / 66 文件）：由 python -m core.rag --rebuild 重建。
+# Phase 5 决策移出 Git（2026-12-20，用户选择直接移出）；本地文件保留不动。
+data/Rag_data/
 # 网络设备配置快照（Phase 8）：含设备真实配置与口令密文，属于运行期审计数据，
 # 只留在本机，绝不入库（重新采集即可重建）
 data/config_snapshots/
@@ -67,9 +70,9 @@ skills/
 /_*.log
 /_*.py
 
-# 打包产物入库，但产物运行时会生成日志与数据，这部分不入库
-/dist/NetworkClaw/logs
-/dist/NetworkClaw/data
+# 打包产物（PyInstaller onedir，约 270MB / 1236 文件）：不入库，按需重新打包即可。
+# 本地 dist/ 保留不动，仅从 Git 索引移除；产物运行时生成的日志与数据随目录一并忽略。
+/dist/
 
 # pytest 临时目录（--basetemp 每次唯一路径，调试时会残留；绝不能入库）
 .pytest_cache/
