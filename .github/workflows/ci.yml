@@ -25,12 +25,12 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       # 全项目只认一个解释器版本（.python-version = 3.14.11）。不再跑多版本矩阵：
       # 本地 venv、CI、打包断言都用同一版本，避免「矩阵里旧版本绿了但本地不认」。
       - name: 安装 Python 3.14.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.14.11"
           cache: pip
