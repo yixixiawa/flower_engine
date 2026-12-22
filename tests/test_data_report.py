@@ -20,6 +20,7 @@ MCP 工具名字为 data_report」。
 但 REPORT_DIR 是模块级常量（指向真实 data/data_reports），必须每个用例显式传 out_dir。
 """
 import json
+from pathlib import Path
 
 import pytest
 
@@ -199,12 +200,15 @@ def test_export_md_only(out_dir):
     assert res["md_path"] and res["json_path"] == ""
 
 
-def test_export_sanitizes_session_in_filename(out_dir):
-    """会话标识含分隔符时不能生成非法文件名（run_log._safe 兜底）。"""
+def test_export_keeps_session_in_filename_and_respects_output_dir(out_dir):
+    """导出文件应位于指定目录，且会话标识只出现在文件名部分。"""
     use("对话A")
     dm.ensure_manual("LSW1", model="S5700")
     res = dr.export("对话A", out_dir=out_dir)
-    assert "对话A" in res["md_path"] and "/" not in res["md_path"].split("data_reports")[-1]
+    md_path = Path(res["md_path"])
+    assert md_path.parent == out_dir
+    assert "对话A" in md_path.name
+    assert "/" not in md_path.name and "\\" not in md_path.name
 
 
 def test_summary_text_is_readable(out_dir):
