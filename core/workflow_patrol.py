@@ -124,13 +124,20 @@ def run_patrol(session: str = "", workspace_id: str | None = None,
     """
     spec = build_spec(session=session, workspace_id=workspace_id,
                       devices=devices, lab_mode=lab_mode, timeout=timeout)
-    if context is None:
+    own_context = context is None
+    if own_context:
         context = RequestContext.create(session=spec.session_id,
                                         workspace_id=spec.workspace_id,
                                         request_id=spec.request_id)
     engine = engine or default_engine()
-    return engine.run(spec, context=context, approvals=approvals,
-                      on_event=on_event)
+    try:
+        return engine.run(spec, context=context, approvals=approvals,
+                          on_event=on_event)
+    finally:
+        # 全局隔离 Phase 3：引擎对外部传入的 context 不负责释放；本函数自建的
+        # 身份必须由自己在终态（成功/异常/取消/超时）释放，避免注册表泄漏。
+        if own_context:
+            context.release()
 
 
 def summarize(result: WorkflowResult) -> str:

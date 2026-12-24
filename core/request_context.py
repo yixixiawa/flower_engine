@@ -41,27 +41,31 @@ if TYPE_CHECKING:
 #: 即便未来换解释器，版本号只用于「判断是否同一请求」的比较，偶发重复无副作用。
 _VERSION = itertools.count(1)
 
-#: request_id -> 取消事件。只在 cancel() 时惰性创建，未被取消的请求不占条目。
+#: request_id -> 取消事件。由 create() 注册活跃请求，终态 release() 移除；
+#: 查询与取消都不再惰性创建条目，避免注册表随请求数无限增长（全局隔离 Phase 3）。
 _REGISTRY_LOCK = threading.Lock()
 _CANCEL_EVENTS: dict[str, threading.Event] = {}
 
 
-def _event_for(request_id: str) -> threading.Event:
+def _existing_event(request_id: str) -> threading.Event | None:
+    """只读查询已登记的取消事件；绝不创建新条目。"""
     with _REGISTRY_LOCK:
-        ev = _CANCEL_EVENTS.get(request_id)
-        if ev is None:
-            ev = threading.Event()
-            _CANCEL_EVENTS[request_id] = ev
-        return ev
+        return _CANCEL_EVENTS.get(str(request_id))
 
 
 def cancel_request(request_id: str) -> None:
-    """按 request_id 取消请求（GUI 线程可直接调用，无需持有 context 对象）。
+    """按 request_id 取消活跃请求（GUI 线程可直接调用，无需持有 context 对象）。
 
-    只标记该请求的取消事件，不影响其它请求。request_id 为空时无操作。
+    只标记该请求的取消事件，不影响其它请求。语义（全局隔离 Phase 3）：
+    - 空、未知或已 release 的 request_id 一律 no-op，不重建孤儿条目；
+    - 因此不支持「先取消、后开始」，调用方须在请求创建后再取消。
     """
-    if request_id:
-        _event_for(str(request_id)).set()
+    rid = str(request_id or "").strip()
+    if not rid:
+        return
+    ev = _existing_event(rid)
+    if ev is not None:
+        ev.set()
 
 
 @dataclass(frozen=True)
@@ -103,10 +107,13 @@ class RequestContext:
                 ws = workspace_for_session(sid)
             except Exception:  # noqa: BLE001  台账不可用不能阻断提问
                 ws = "default"
+        rid = str(request_id).strip() or uuid.uuid4().hex
+        with _REGISTRY_LOCK:
+            _CANCEL_EVENTS.setdefault(rid, threading.Event())
         return cls(
             workspace_id=ws or "default",
             session_id=sid,
-            request_id=str(request_id).strip() or uuid.uuid4().hex,
+            request_id=rid,
             context_version=next(_VERSION),
             device_id=str(device_id or "").strip(),
             route=route,
@@ -119,13 +126,15 @@ class RequestContext:
 
     def cancel(self) -> None:
         """请求取消：只影响本 request_id，不动其它请求，也不改自身字段。"""
-        _event_for(self.request_id).set()
+        cancel_request(self.request_id)
 
     def cancelled(self) -> bool:
-        return _event_for(self.request_id).is_set()
+        """只读查询取消标志；已释放/未知请求返回 False，绝不重建 Event。"""
+        ev = _existing_event(self.request_id)
+        return bool(ev is not None and ev.is_set())
 
     def release(self) -> None:
-        """请求结束后释放取消条目，避免 registry 随请求数无限增长。"""
+        """请求结束后释放取消条目，避免 registry 随请求数无限增长（幂等）。"""
         with _REGISTRY_LOCK:
             _CANCEL_EVENTS.pop(self.request_id, None)
 

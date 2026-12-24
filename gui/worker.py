@@ -536,8 +536,10 @@ class AgentWorker(QThread):
         self._emit(EventType.BUSY_CHANGED, {"busy": True}, scope)
         self._emit(EventType.ANSWER_STARTED, {"kind": "answer"}, scope)
         if self._events.transition(scope.request_id, RequestState.RUNNING) is False:
-            # 台账里已经收口（极端情况：同 request_id 被复用）→ 不发后续事件
+            # 台账里已经收口（极端情况：同 request_id 被复用）→ 不发后续事件；
+            # 此处已在 try/finally 之外，必须显式释放刚注册的取消条目（Phase 3）。
             self.sig_log.emit(f"[事件] 请求 {scope.request_id[:8]} 已收口，忽略本轮")
+            request_ctx.release()
             return
 
         # 【单一 try/finally 收口】从 get_provider 到视觉桥接到模型调用全部纳入保护。
