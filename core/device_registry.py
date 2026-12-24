@@ -635,6 +635,31 @@ def list_devices(workspace_id: str | None = None) -> list[dict]:
     return items
 
 
+def inventory_summary(workspace_id: str | None = None) -> dict:
+    """设备清单来源口径：种子台账 / 运行期访问登记 / 合并去重总数。
+
+    P3-02：`device_inventory.json` 的 `devices` 允许留空（当前策略是
+    「sysname + 访问记录自动登记」，见文件 `_说明`），所以展示层不能只报
+    「设备共 N 台」，必须说明 N 来自台账还是访问历史，避免误读为台账条目。
+    只读，不改写任何文件。
+    """
+    ws = workspace_for_session("", workspace_id)
+    inv_keys = {d["key"] for d in _inventory_devices(ws)}
+    access = _devices_in(_read_access(), ws)
+    total = len(list_devices(ws))
+    data = _read_json(INVENTORY_PATH, {})
+    return {
+        "workspace_id": ws,
+        "inventory": len(inv_keys),
+        "access": len(access),
+        "total": total,
+        "access_only": len(set(access) - inv_keys),
+        "inventory_only": len(inv_keys - set(access)),
+        "inventory_host": str(data.get("host") or "") if isinstance(data, dict) else "",
+        "access_hosts": sorted({str(a.get("host") or "") for a in access.values()} - {""}),
+    }
+
+
 # ---------------------------------------------------------------- 工作区级 API
 
 def get_device(workspace_id: str, device_id: str) -> dict | None:

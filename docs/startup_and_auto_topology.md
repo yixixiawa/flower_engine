@@ -225,6 +225,8 @@ GUI 开关位置：**设置 → 运行环境 → 「启动时自动查看当前�
 | 抓屏抓到了无关窗口 | 置前被系统拒绝时的保护逻辑是「宁可不抓」；若仍发生，把目标窗口手动放前台再 `/topology` |
 | 本机 HTTP 请求 502 | 本地代理劫持回环——`core/net.py` 已把 127.0.0.1 加入 NO_PROXY，确认新代码没有绕过它 |
 | 识读很慢 | 首次识读 10~40 秒属正常（9B 模型看图）；之后靠防抖复用，不再重复推理 |
+| eNSP 设备 2000-2005 端口不可达 / 台账 host 像是旧 IP | 先跑 `python tools/check_lab_env.py`：只读输出目标 host（`--host` > `LAB_HOST` > 台账 host）、Telnet 端口与本地模型端口状态；VM 内需启动 eNSP 设备并开启 Telnet，确认后再更新台账或设置 `LAB_HOST` |
+| 本地模型 / 向量检索不可用 | 同一脚本会报 8080（llama-server）与 11434（Ollama）未监听；llama-server 必须带 `--jinja` 启动，Ollama 需备好 Embedding 模型后重跑自检 |
 
 ---
 
@@ -251,9 +253,13 @@ GUI 开关位置：**设置 → 运行环境 → 「启动时自动查看当前�
 
 **位置**：主界面「设备」页签（对话页右侧）。
 
-- **清单来源**：`data/device_inventory.json` 的 6 台种子设备 + 智能体实际访问过的设备
+- **清单来源**：`data/device_inventory.json` 的种子设备 + 智能体实际访问过的设备
   ——Telnet（`check_telnet` / `exec_telnet_command`）或串口（`exec_command`）工具
   **连接成功即自动登记**到 `data/device_access.json`，临时给过 IP 的新设备也会出现；
+  种子台账的 `devices` 允许为空（当前策略：sysname + 访问记录自动登记）。
+  `list_device_manuals` 首行会给出「种子台账 X 台 / 访问登记 Y 台，去重后 Z 台」口径；
+  需要迁移或归档访问历史时用 `python tools/sync_device_inventory.py`（默认只读，
+  `--migrate-access` / `--prune-access` 均先备份再写，不做硬删除）；
 - **状态灯**：绿点 ● = 在线（TCP 可达 / 串口在枚举列表），灰点 ● = 离线；
   表格列：状态 / 设备 / 型号 / 地址 / 通道 / 最后访问 / 说明（失败原因）；
 - **刷新**：就绪后自动探测一轮，此后默认 30 秒一轮（可切 10/30/60 秒或关闭，或点「刷新状态」）；

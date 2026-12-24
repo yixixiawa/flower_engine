@@ -55,5 +55,5 @@ def require_session(session: str, action: str) -> str:
     """
     if str(session or "").strip():
         return ""
-    return (f"缺少会话标识：{action}必须绑定具体会话（session 由客户端可信注入），"
+    return (f"缺少会话标识：{action} 必须绑定具体会话（session 由客户端可信注入），"
             "不能回退到当前对话、default 或全局路径；留空语义仅供显式 CLI 与展示层使用。")

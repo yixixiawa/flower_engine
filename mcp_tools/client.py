@@ -28,6 +28,7 @@ from fastmcp.client.transports import StdioTransport
 
 from core.paths import BASE_DIR, SERVE_FLAG, is_frozen
 from mcp_tools import module_for
+from mcp_tools.tools._bootstrap import require_session
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PYTHON = sys.executable
@@ -84,6 +85,11 @@ def _child_env() -> dict[str, str]:
         env.update(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
+    # P2-03：FastMCP stdio 服务端默认在 stderr 打印 ASCII 横幅并联网检查版本，
+    # 9 个服务端合计约 12KB 冗余输出，还会拖慢启动。这里只关闭 banner/更新提示，
+    # 保留服务端真实异常与工具错误日志（不吞 stderr）。
+    env["FASTMCP_SHOW_SERVER_BANNER"] = "false"
+    env["FASTMCP_CHECK_FOR_UPDATES"] = "off"
     if not is_frozen():
         env["PYTHONPATH"] = str(PROJECT_ROOT)
     # 密钥要能传到 MCP 服务端（联网搜索等场景可能需要）
@@ -157,7 +163,11 @@ class McpHub:
         self.failed_servers.clear()
         self._stack = AsyncExitStack()
         env = _child_env()
-        for server, script in self.servers.items():
+
+        # P2-04：9 个服务端并发建连（各 stdio 子进程互不依赖），总耗时从串行累加
+        # 降为最慢一个；每个连接单独持有 AsyncExitStack，异常时立即回收子进程，
+        # 结果按 self.servers 原始顺序回填，保证工具装配顺序与失败记录稳定。
+        async def _connect(server: str, script: str):
             command, args, cwd = _transport_spec(server, script)
             transport = StdioTransport(
                 command=command,
@@ -165,16 +175,29 @@ class McpHub:
                 cwd=cwd,
                 env=env,
             )
+            stack = AsyncExitStack()
             try:
                 client = await asyncio.wait_for(
-                    self._stack.enter_async_context(Client(transport)),
+                    stack.enter_async_context(Client(transport)),
                     SERVER_TIMEOUT)
-            except Exception as e:
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    await stack.aclose()
+                raise
+            return server, client, stack
+
+        results = await asyncio.gather(
+            *(_connect(name, script) for name, script in self.servers.items()),
+            return_exceptions=True)
+        for server, result in zip(self.servers, results):
+            if isinstance(result, BaseException):
                 if server not in self.failed_servers:
                     self.failed_servers.append(server)
-                print(f"[MCP] 服务端 {server} 连接失败：{type(e).__name__}: {e}")
+                print(f"[MCP] 服务端 {server} 连接失败：{type(result).__name__}: {result}")
                 continue
-            self._clients[server] = client
+            connected, client, stack = result
+            self._stack.push_async_exit(stack)
+            self._clients[connected] = client
         self._tools = await self._load_tools()
         return self
 
@@ -195,13 +218,24 @@ class McpHub:
     async def _load_tools(self) -> list[dict]:
         self._tool_server.clear()
         tools: list[dict] = []
-        for server, client in self._clients.items():
+        clients = list(self._clients.items())
+        if not clients:
+            return tools
+
+        async def _list(server: str, client: Client):
             try:
-                listed = await asyncio.wait_for(client.list_tools(), TOOL_LIST_TIMEOUT)
-            except Exception as e:
+                return server, await asyncio.wait_for(
+                    client.list_tools(), TOOL_LIST_TIMEOUT)
+            except Exception as e:  # noqa: BLE001  单服务端失败不影响其余工具
+                return server, e
+
+        results = await asyncio.gather(*(_list(s, c) for s, c in clients))
+        for server, listed in results:
+            if isinstance(listed, Exception):
                 if server not in self.failed_servers:
                     self.failed_servers.append(server)
-                print(f"[MCP] 服务端 {server} 工具列表获取失败：{type(e).__name__}: {e}")
+                print(f"[MCP] 服务端 {server} 工具列表获取失败："
+                      f"{type(listed).__name__}: {listed}")
                 continue
             for t in listed:
                 schema = (
@@ -294,6 +328,12 @@ class McpHub:
             # 全局隔离 Phase 2：即使可信 session 为空也覆盖，防止空身份下模型
             # 伪造值透传；由工具的 require_session 统一返回明确身份拒绝。
             call_args["session"] = session
+            # P3-01：身份门禁前置于 FastMCP/pydantic 参数校验。缺身份且缺业务必填参数
+            # （如 analyze_device_impact 的 device）时，若直接下发，pydantic 会先报
+            # 参数校验错误而非身份拒绝；在客户端入口统一拒绝，语义更准确且零副作用。
+            err = require_session(session, f"调用工具 {name}")
+            if err:
+                return err
         try:
             result = await asyncio.wait_for(
                 client.call_tool(name, call_args, raise_on_error=False),

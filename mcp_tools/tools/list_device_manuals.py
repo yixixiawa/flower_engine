@@ -59,7 +59,12 @@ def list_device_manuals(session: str = "") -> str:
 
     # session 已由 require_session 强制非空，目录文案直接取自同一份显式身份。
     sid = device_manual._resolve_session(session)
-    out = [f"设备共 {len(devices)} 台，本会话已建档 {len(has)} 台"
+    # P3-02：附带来源口径（种子台账 / 访问登记），避免把访问历史误读为台账条目
+    ws = device_registry.workspace_for_session(session)
+    s = device_registry.inventory_summary(ws)
+    out = [f"设备共 {len(devices)} 台（种子台账 {s['inventory']} 台 / "
+           f"访问登记 {s['access']} 台，去重后 {s['total']} 台），"
+           f"本会话已建档 {len(has)} 台"
            f"（{where(session)}，目录 session/{sid}/skill/）："]
     out += documented or ["  （暂无手册）"]
     if only_hist:

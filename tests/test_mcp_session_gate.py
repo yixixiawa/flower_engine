@@ -135,15 +135,15 @@ def test_global_overview_tools_require_explicit_session():
     assert "缺少会话标识" in list_session_skills(session="")
 
 
-def test_client_trusted_injection_overrides_forged_session():
-    """McpHub 可信身份为空时，模型伪造的 session 仍被清空，工具拒绝。"""
+def _fake_hub_with_tool(tool_name: str, server: str, fn):
+    """构造单工具 McpHub，用于验证可信身份注入与客户端前置门禁。"""
     import asyncio
 
     from mcp_tools.client import McpHub
 
     hub = McpHub()
-    hub._tool_server = {"export_workflow_report": "data-report"}
-    hub._tools = [{"name": "export_workflow_report",
+    hub._tool_server = {tool_name: server}
+    hub._tools = [{"name": tool_name,
                    "input_schema": {"properties": {"session": {"type": "string"}}}}]
 
     class _FakeClient:
@@ -152,17 +152,55 @@ def test_client_trusted_injection_overrides_forged_session():
 
         async def call_tool(self, name, args, raise_on_error=False):
             self.args = args
-            from mcp_tools.tools.export_workflow_report import export_workflow_report
 
             class _Result:
                 isError = False
-                content = [type("C", (), {"text": export_workflow_report(**args)})()]
+                content = [type("C", (), {"text": fn(**args)})()]
 
             return _Result()
 
     fake = _FakeClient()
-    hub._clients = {"data-report": fake}
-    out = asyncio.run(hub.call_tool("export_workflow_report",
-                                    {"session": "伪造会话B"}, session=""))
-    assert fake.args["session"] == ""
+    hub._clients = {server: fake}
+    return hub, fake, asyncio.run
+
+
+def test_client_trusted_injection_overrides_forged_session():
+    """McpHub 可信身份非空时覆盖模型伪造值；空身份时不把伪造值下发服务端。"""
+    hub, fake, run = _fake_hub_with_tool(
+        "export_workflow_report", "data-report", lambda **kwargs: "ok")
+
+    out = run(hub.call_tool("export_workflow_report",
+                            {"session": "伪造会话B"}, session=""))
+    assert fake.args is None, "空身份调用不得触达服务端"
     assert "缺少会话标识" in out
+
+    out = run(hub.call_tool("export_workflow_report",
+                            {"session": "伪造会话B"}, session="可信会话A"))
+    assert fake.args["session"] == "可信会话A"
+    assert out == "ok"
+
+
+def test_missing_identity_precedes_pydantic_validation():
+    """P3-01：缺身份且缺业务必填参数时，先返回身份拒绝而非 validation error。"""
+    from mcp_tools.tools.analyze_device_impact import analyze_device_impact
+
+    hub, fake, run = _fake_hub_with_tool(
+        "analyze_device_impact", "topology-analysis", analyze_device_impact)
+
+    # 复现路径：{} 缺 device 与 session，pydantic 校验不得抢先
+    out = run(hub.call_tool("analyze_device_impact", {}, session=""))
+    assert "缺少会话标识" in out
+    assert "validation error" not in out
+    assert fake.args is None
+
+    for name, server in [
+        ("analyze_link_impact", "topology-analysis"),
+        ("find_network_path", "topology-analysis"),
+    ]:
+        mod = importlib.import_module(f"mcp_tools.tools.{name}")
+        sub_hub, sub_fake, sub_run = _fake_hub_with_tool(
+            name, server, getattr(mod, name))
+        out = sub_run(sub_hub.call_tool(name, {}, session=""))
+        assert "缺少会话标识" in out, f"{name} 未优先拒绝空身份：{out}"
+        assert "validation error" not in out
+        assert sub_fake.args is None

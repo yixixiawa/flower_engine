@@ -94,7 +94,7 @@ session/.current                                   当前会话指针
 
 | 工具 | 签名 | 用途 |
 |---|---|---|
-| `list_device_manuals` | `(session='')` | 列出**指定会话**的设备建档情况（手册/仅有历史/未建档，含地址与可查询写法）；session 必填 |
+| `list_device_manuals` | `(session='')` | 列出**指定会话**的设备建档情况（手册/仅有历史/未建档，含地址与可查询写法）；首行带来源拆分「种子台账 X 台 / 访问登记 Y 台，去重后 Z 台」；session 必填 |
 | `read_device_manual` | `(device, session='')` | 读某台设备的操作手册；`device` 可用名字或地址别名；`session` 由可信侧注入，可跨会话只读 |
 | `create_device_manual` | `(device, vendor='', model='', address='', role='', login='', note='', transport='', host='', port=0, serial_port='', session='')` | 首次建档（先绑地址再建档；重名只在**同一工作区**判重，自动加端口后缀并告知实际名字）。**传了 transport=telnet + host 时会自动 Wiki 化**：抓 `display current-configuration` + 实测拓扑邻居 → 模型生成「拓扑关系 / 配置基线」写进手册；失败只降级不阻断 |
 | `update_device_manual_section` | `(device, section, text, mode='append', title='', session='')` | 写入**指定会话**手册的指定小节；别名会规范化到设备名，未知设备拒绝新建；session 必填 |
@@ -236,6 +236,33 @@ v1 裸快照、过期 >7 天属于**阻断**（拒绝给结论）；重复节点
 | 工具 | 签名 | 用途 |
 |---|---|---|
 | `search` | `(query, limit=5)` | open-websearch 网络搜索 |
+
+## 客户端装配与身份门禁（P2-03 / P2-04 / P3-01）
+
+- **P2-03 横幅/更新提示关闭**：`McpHub` 拉起 stdio 子进程时在 `_child_env()` 统一设置
+  `FASTMCP_SHOW_SERVER_BANNER=false` 与 `FASTMCP_CHECK_FOR_UPDATES=off`，去掉 9 个服务端
+  各自的 FastMCP ASCII 横幅与版本更新提示（原 stderr 约 12KB）；服务端真实异常与工具错误
+  日志照常透传，不吞 stderr。
+- **P2-04 并发启动**：`McpHub.__aenter__` 用 `asyncio.gather` 并发建连各服务端，
+  `_load_tools()` 并发拉取工具清单，总耗时从串行累加降为最慢一个；仍按 `servers` 原始
+  顺序回填客户端与工具，单个服务端失败只记入 `failed_servers`，不影响其他服务端。
+- **P3-01 身份门禁先于参数校验**：`McpHub.call_tool` 对带 `session` 参数的工具先执行
+  `require_session(session, "调用工具 <名>")`；可信 session 为空时直接返回可读拒绝文案，
+  不再下发到 FastMCP/pydantic 做参数校验（缺 `device` 等业务必填参数时不会先报
+  `validation error`）。模型伪造的 `session` 仍被可信值无条件覆盖。
+
+## 设备清单来源口径（P3-02）
+
+`data/device_inventory.json` 的 `devices` 允许为空（当前策略：sysname + 访问记录自动登记）。
+`list_device_manuals` 首行按 `device_registry.inventory_summary()` 展示「种子台账 X 台 /
+访问登记 Y 台，去重后 Z 台」，不再只报总数。需要把访问历史迁入台账或归档时使用显式 CLI
+（默认只读、写前备份、不硬删除）：
+
+```bash
+python tools/sync_device_inventory.py                      # 只读盘点（默认）
+python tools/sync_device_inventory.py --migrate-access     # 迁入台账（备份 device_inventory.json）
+python tools/sync_device_inventory.py --prune-access       # 归档并移除该工作区访问历史
+```
 
 ## 安全约定（与工具强相关，必读）
 

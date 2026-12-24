@@ -1,0 +1,228 @@
+"""设备台账与访问历史同步 / 归档（显式运维 CLI，P3-02）。
+
+两个数据源（见 core/device_registry.py）：
+- `data/device_inventory.json` —— 人工维护的种子台账（`devices` 允许为空，
+  当前策略是「sysname + 访问记录自动登记」）；
+- `data/device_access.json`   —— 运行期每次成功连接自动登记的访问历史。
+
+`list_devices()` 合并两者展示，所以只报「设备共 N 台」会看不出 N 来自哪里。
+本工具用于：
+1. 默认（无参数）：只读盘点，打印来源拆分与差异，不写任何文件；
+2. `--migrate-access`：把访问历史里的 telnet 设备迁入种子台账（写前备份，
+   只接受单一 host，多 host 需显式 `--host` 指定其一）；
+3. `--prune-access`：把指定工作区的访问历史归档（备份后从当前文件移除，
+   不硬删除备份）。
+
+用法：
+    python tools/sync_device_inventory.py
+    python tools/sync_device_inventory.py --migrate-access --workspace default
+    python tools/sync_device_inventory.py --prune-access --workspace default
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from core import device_registry as reg  # noqa: E402
+
+
+def _load(path: Path, default: dict) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return json.loads(json.dumps(default))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} 不是 JSON 对象")
+    return data
+
+
+def _atomic_write(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+                   encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _backup(path: Path, stamp: str) -> Path | None:
+    """写前备份：同目录 `<原名>.bak.<时间戳>`，不删除、不覆盖已有备份。"""
+    if not path.exists():
+        return None
+    dst = path.with_name(f"{path.name}.bak.{stamp}")
+    dst.write_bytes(path.read_bytes())
+    return dst
+
+
+def plan(inventory_path: Path, access_path: Path, workspace: str = "default") -> dict:
+    """只读盘点：差异与迁移候选（不写盘）。"""
+    inv = _load(inventory_path, {"devices": []})
+    access = reg._normalize_access(_load(access_path, {"devices": {}}))
+    inv_devices = inv.get("devices") if isinstance(inv.get("devices"), list) else []
+    inv_host = str(inv.get("host") or "")
+    inv_ports = {int(d.get("port", 0) or 0) for d in inv_devices
+                 if isinstance(d, dict)}
+    ws_access = reg._devices_in(access, workspace)
+
+    hosts = sorted({str(a.get("host") or "") for a in ws_access.values()} - {""})
+    candidates = []
+    skipped_serial = 0
+    for key, entry in sorted(ws_access.items()):
+        if (entry.get("transport") or "telnet") != "telnet":
+            skipped_serial += 1
+            continue
+        port = int(entry.get("port", 0) or 0)
+        host = str(entry.get("host") or "")
+        if host != inv_host or port in inv_ports:
+            continue
+        candidates.append({
+            "name": str(entry.get("name") or f"{host}-{port}"),
+            "port": port,
+            "host": host,
+            "vendor": str(entry.get("vendor") or ""),
+            "model": str(entry.get("model") or ""),
+            "type": str(entry.get("type") or ""),
+            "manual": str(entry.get("manual") or ""),
+        })
+    return {
+        "inventory_path": str(inventory_path),
+        "access_path": str(access_path),
+        "workspace": workspace,
+        "inventory_host": inv_host,
+        "inventory_devices": len(inv_devices),
+        "access_total": len(ws_access),
+        "access_hosts": hosts,
+        "host_mismatch": bool(hosts) and any(h != inv_host for h in hosts),
+        "access_only_ports": sorted(
+            int(a.get("port", 0) or 0) for a in ws_access.values()
+            if (a.get("transport") or "telnet") == "telnet"
+            and int(a.get("port", 0) or 0) not in inv_ports),
+        "migrate_candidates": candidates,
+        "skipped_serial": skipped_serial,
+    }
+
+
+def migrate_access(inventory_path: Path, access_path: Path,
+                   workspace: str = "default", *, host: str = "",
+                   stamp: str | None = None) -> dict:
+    """把访问历史中不在种子台账的 telnet 设备迁入台账（写前备份）。"""
+    stamp = stamp or datetime.now().strftime("%Y%m%d_%H%M%S")
+    p = plan(inventory_path, access_path, workspace)
+    inv_host = p["inventory_host"]
+    if host:
+        if not inv_host:
+            inv_host = host
+        elif host != inv_host:
+            return {"ok": False, "error": f"台账顶层 host={inv_host} 与 --host={host} 不一致"}
+    if not inv_host:
+        return {"ok": False, "error": "台账缺少顶层 host，无法确定设备地址"}
+    others = [h for h in p["access_hosts"] if h != inv_host]
+    if others:
+        return {"ok": False,
+                "error": f"访问历史包含多个 host（{p['access_hosts']}），"
+                         f"台账只支持单一 host={inv_host}；请先归档其他 host 的访问记录"}
+
+    inv = _load(inventory_path, {"devices": [], "host": inv_host})
+    inv.setdefault("host", inv_host)
+    devices = inv.setdefault("devices", [])
+    if not isinstance(devices, list):
+        return {"ok": False, "error": "台账 devices 不是列表"}
+    known_ports = {int(d.get("port", 0) or 0) for d in devices
+                   if isinstance(d, dict)}
+    added = []
+    for c in p["migrate_candidates"]:
+        if c["port"] in known_ports:
+            continue
+        devices.append({k: v for k, v in c.items() if k != "host"})
+        known_ports.add(c["port"])
+        added.append(c["port"])
+    if not added:
+        return {"ok": True, "added": [], "backup": ""}
+    backup = _backup(inventory_path, stamp)
+    inv["updated"] = datetime.now().strftime("%Y-%m-%d")
+    _atomic_write(inventory_path, inv)
+    return {"ok": True, "added": sorted(added),
+            "backup": str(backup) if backup else ""}
+
+
+def prune_access(access_path: Path, workspace: str = "default", *,
+                 stamp: str | None = None) -> dict:
+    """归档并移除指定工作区的访问历史（保留其他工作区与备份文件）。"""
+    stamp = stamp or datetime.now().strftime("%Y%m%d_%H%M%S")
+    raw = _load(access_path, {"devices": {}})
+    normalized = reg._normalize_access(raw)
+    prefix = f"{reg._norm_ws(workspace)}{reg.WORKSPACE_SEP}"
+    kept = {k: v for k, v in (normalized.get("devices") or {}).items()
+            if not str(k).startswith(prefix)}
+    removed = len(normalized.get("devices") or {}) - len(kept)
+    if not removed:
+        return {"ok": True, "removed": 0, "backup": ""}
+    backup = _backup(access_path, stamp)
+    normalized["devices"] = kept
+    _atomic_write(access_path, normalized)
+    return {"ok": True, "removed": removed,
+            "backup": str(backup) if backup else "", "kept": len(kept)}
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description="设备台账与访问历史同步 / 归档（默认只读）")
+    ap.add_argument("--inventory", default=str(reg.INVENTORY_PATH),
+                    help="种子台账路径（默认 data/device_inventory.json）")
+    ap.add_argument("--access", default=str(reg.ACCESS_PATH),
+                    help="访问历史路径（默认 data/device_access.json）")
+    ap.add_argument("--workspace", default=reg.DEFAULT_ID,
+                    help="工作区 id（默认 default）")
+    ap.add_argument("--host", default="",
+                    help="--migrate-access 时显式指定台账 host")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--migrate-access", action="store_true",
+                      help="把访问历史中的 telnet 设备迁入种子台账（写前备份）")
+    mode.add_argument("--prune-access", action="store_true",
+                      help="归档并移除该工作区的访问历史（备份后移除）")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    inv_path = Path(args.inventory)
+    acc_path = Path(args.access)
+
+    if args.migrate_access:
+        res = migrate_access(inv_path, acc_path, args.workspace, host=args.host)
+        if not res.get("ok"):
+            print(f"FAIL: {res.get('error')}")
+            return 1
+        print(f"OK: 迁入台账 {len(res['added'])} 台（端口 {res['added']}）；"
+              f"备份：{res['backup'] or '无（无需写入）'}")
+        return 0
+
+    if args.prune_access:
+        res = prune_access(acc_path, args.workspace)
+        print(f"OK: 归档移除访问记录 {res['removed']} 条，剩余 {res.get('kept', 0)} 条；"
+              f"备份：{res['backup'] or '无（无需写入）'}")
+        return 0
+
+    p = plan(inv_path, acc_path, args.workspace)
+    print(f"工作区：{p['workspace']}")
+    print(f"种子台账：{p['inventory_devices']} 台（host={p['inventory_host'] or '未设置'}）")
+    print(f"访问登记：{p['access_total']} 条（hosts={p['access_hosts'] or '无'}）")
+    print(f"仅访问登记（未入台账）端口：{p['access_only_ports'] or '无'}")
+    if p["host_mismatch"]:
+        print("提示：访问历史存在与台账顶层 host 不同的地址，migrate 前需先归档。")
+    if p["migrate_candidates"]:
+        print(f"可迁入台账候选 {len(p['migrate_candidates'])} 台；"
+              "如需写入请显式执行 --migrate-access（默认不修改任何文件）。")
+    if p["skipped_serial"]:
+        print(f"串口记录 {p['skipped_serial']} 条不参与台账迁移。")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

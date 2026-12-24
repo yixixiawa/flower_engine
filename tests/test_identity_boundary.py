@@ -123,9 +123,11 @@ async def test_mcp_client_overrides_forged_session_even_when_trusted_empty():
     assert await hub.call_tool("capture_topology", {"session": "B"}, session="A") == "工具回显"
     assert seen[-1]["session"] == "A"
 
-    # 可信身份为空时也必须覆盖伪造值，由工具侧 require_session 明确拒绝。
-    assert await hub.call_tool("capture_topology", {"session": "B"}, session="") == "工具回显"
-    assert seen[-1]["session"] == ""
+    # P3-01：可信身份为空时在客户端入口直接拒绝，伪造值不下发到服务端。
+    before = len(seen)
+    out = await hub.call_tool("capture_topology", {"session": "B"}, session="")
+    assert "缺少会话标识" in out
+    assert len(seen) == before
 
 
 @pytest.mark.anyio

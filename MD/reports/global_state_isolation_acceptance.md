@@ -83,7 +83,7 @@
 
 ## 5. 实测问题与后续处置
 
-Phase 5 实测发现的问题已独立列项至 `MD/reports/functional_issues_checklist.md`。其中 P1-01（MCP 手册/报告工具空身份回退 `.current` 并写盘）与 P1-02（`run_patrol_workflow` 空身份落 `default`）按 FixPlan §7.9 首轮先停等报告；用户已授权纳入下一阶段并**完成修复与复测**，详见 `MD/reports/functional_issues_checklist.md` §4。其余 P2/P3 项仍按原状态保留。
+Phase 5 实测发现的问题已独立列项至 `MD/reports/functional_issues_checklist.md`。其中 P1-01（MCP 手册/报告工具空身份回退 `.current` 并写盘）与 P1-02（`run_patrol_workflow` 空身份落 `default`）按 FixPlan §7.9 首轮先停等报告；用户已授权纳入下一阶段并**完成修复与复测**，详见 `MD/reports/functional_issues_checklist.md` §4。用户随后授权 P2-01～04、P3-01～02 按同样方式整改：P2-03（横幅冗余）、P2-04（并发启动）、P3-01（身份门禁先于参数校验）、P3-02（台账来源口径 + 迁移/归档 CLI）已修复并回归；P2-01/P2-02 仍属环境阻塞（eNSP Telnet 与本地模型未启动），已固化只读自检 `tools/check_lab_env.py`，未计为通过。详见清单 §5。
 
 ## 6. 结论
 
