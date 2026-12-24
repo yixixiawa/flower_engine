@@ -117,9 +117,10 @@
 | 项 | 状态 | 原因 |
 |---|---|---|
 | P1-03 远端 CI 实跑 | **待核对** | 本轮未推送；需推送后看 Actions run（Python 3.14.11 路径、pytest 完整统计、离线隔离检查、`command_guard` 步骤） |
-| P2-01 eNSP Telnet | 环境阻塞 | 未启动 eNSP 设备/Telnet 2000-2005，台账 host 仍为历史 IP；用 `tools/check_lab_env.py` 复测 |
-| P2-02 本地模型/Ollama/图像识别 | 环境阻塞 | llama-server(8080) / Ollama(11434) 未启动，端到端对话/向量检索/识图未验证 |
-| GUI 真实点击级回归 | 未执行 | 本轮只做单元/离线回归，未启动桌面端 GUI 实测 |
+| P2-01 eNSP Telnet | **仍阻塞** | 全 4 个网段 + 回环均无 2000–2005；当前 VM 为 `192.168.183.151`（旧 137 已下线）；`.env` 来宾凭据被 vmrun/SMB 均拒（`Invalid user name or password` / 1326），宿主自动化无法拉起 eNSP；需用户启动 eNSP 或更新 `VM_GP`（详见 checklist §8.2） |
+| P2-02 本地模型/Ollama/图像识别 | **已解除** | 已启动 llama-server(8080, `--jinja` + mmproj) 与 Ollama(11434, nomic-embed-text)；对话、tool_calls、识图、`search_knowledge`、`chat_once` 均实测通过（详见 checklist §8.1） |
+| GUI 真实点击级回归 | 未执行 | 本轮只做单元/离线回归 + 应用层 `chat_once` 冒烟，未做桌面端点击级实测 |
+| P1-04（本轮新发现） | **已修复** `1c82cff` | `stream_chat→_stream_once` 参数错位导致任何真实 LLM 请求 `ValueError: Timeout cannot be a boolean value`；已改关键字绑定并加回归测试；修后 `chat_once` ok=True |
 
 ---
 
@@ -127,3 +128,27 @@
 
 1. 用户授权 `git push` 后，核对最新 Actions run，把 run ID 与最终状态补进本报告 §2 与 §6；若仍失败按日志继续修（不通过删隔离/跳测试规避）。
 2. 启动 eNSP（开 Telnet）与 `llama-server --jinja`、Ollama Embedding 后跑 `python tools/check_lab_env.py`，再补设备/模型端到端回归。
+
+---
+
+## 8. 追加：P2-01 / P2-02 环境阻塞处理（2026-12-24 21:10–21:20）
+
+- **P2-02 已解除**：启动 `llama-server`（8080，`--jinja` + `mmproj-BF16.gguf`，模型
+  `Qwen3.5-9B-Q4_K_M.gguf`）与 `ollama serve`（11434，`nomic-embed-text`）。实测：
+  `/v1/models` 200 且含 `multimodal`；直接对话 200；带 `tools` 返回 `tool_calls`；
+  图片输入返回描述；`server_vision_state()=(True, …vision…)`；
+  `search_knowledge('OSPF 邻居状态', 2, session='env-verify-01')` 返回知识片段；
+  `tools/check_lab_env.py` 显示两服务就绪（仅剩 P2-01）。
+- **P2-01 仍阻塞**：4 个网段 + 回环均无 2000–2005；当前 VM 为 `192.168.183.151`
+  （WIN-F4681CRV50G，`D:/virtual device\windows10\Windows Server 2019.vmx`），
+  旧 137 已 ping 不通；`.env` 的 `VM_GU/VM_GP` 被 vmrun（`Invalid user name or password`）
+  与 SMB（1326）拒绝，`Administrator` 同口令亦被拒 → `tools/lab_up.py` / `ensp_ctl.py`
+  无法在来宾拉起 eNSP。需用户在 VM 内启动 eNSP，或更新 `.env` 的 `VM_GP` 后由 Agent 自动拉起。
+  台账 host / `LAB_HOST` 未擅自修改。
+- **P1-04（新发现并修复，`1c82cff`）**：`stream_chat` 调 `_stream_once` 参数错位，
+  `timeout` 收到 `show_answer` 布尔值 → 任何真实 LLM 请求 `ValueError: Timeout cannot be a
+  boolean value`（引入自 `b1e0fcd`）。已改关键字绑定并新增
+  `test_stream_chat_binds_timeout_and_flags_in_order`；修后 `chat_once` 返回
+  `ok=True / local / Qwen3.5-9B / '就绪'`（5.5s）。
+- **全量回归**：1043 → **1044 passed, 1 skipped**（53.51s，EXIT=0；+1 为 P1-04 回归测试）。
+- 详细记录见 `MD/reports/functional_issues_checklist.md` §8。

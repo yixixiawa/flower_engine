@@ -5,7 +5,9 @@
 > 实测方式：真实启动桌面端 `launcher.py`、真实 `McpHub` 连接 9 个 MCP 服务端、CLI/命令网关/知识库自检、VM 端口连通性探测
 > 处置原则：首轮实测只登记问题与证据，按 FixPlan §7.9 计划外 P0/P1 先报告等待扩展授权；
 > 后续用户已授权将 P1-01/P1-02 纳入下一阶段，修复与复测结果见 §4；
-> 用户再授权 P2-01～04、P3-01～02 按同样方式整改，修复与复测记录见 §5。
+> 用户再授权 P2-01～04、P3-01～02 按同样方式整改，修复与复测记录见 §5；
+> FixPlan7 三项（P1-03/P2-05/P2-06）整改见 §7；P2-01/P2-02 环境处理与实测暴露的
+> P1-04（真实 LLM 调用回归）见 §8。
 
 ## 1. 总览
 
@@ -13,8 +15,8 @@
 |---|---|---|---|---|
 | P1-01 | P1 | 身份隔离 | MCP 手册/报告/知识工具在可信 session 为空时静默回退 `.current`，`export_workflow_report` 还会真实写盘 | 已修复 |
 | P1-02 | P1 | 身份隔离 | `run_patrol_workflow` 空身份落到 `default` 而非拒绝 | 已修复 |
-| P2-01 | P2 | 环境阻塞 | VM 在线但仅开放 Windows 服务端口，无 eNSP Telnet 2000-2005；台账 host 为历史 IP | 环境阻塞（已固化只读自检 `tools/check_lab_env.py`，待环境启动后复测） |
-| P2-02 | P2 | 环境阻塞 | 本地模型 / Ollama Embedding / 图像识别均未启动，对话与知识检索无法端到端验证 | 环境阻塞（同上，自检同时探测 8080/11434） |
+| P2-01 | P2 | 环境阻塞 | VM 在线但仅开放 Windows 服务端口，无 eNSP Telnet 2000-2005；台账 host 为历史 IP | **仍阻塞**（见 §8：全 4 网段无 Telnet；当前 VM 移至 192.168.183.151，`.env` 来宾凭据被拒，无法由宿主拉起 eNSP，待用户启动或更新凭据） |
+| P2-02 | P2 | 环境阻塞 | 本地模型 / Ollama Embedding / 图像识别均未启动，对话与知识检索无法端到端验证 | **已解除**（见 §8：llama-server 8080 + Ollama 11434 已启动并冒烟；顺带发现并修复 P1-04） |
 | P2-03 | P2 | 启动体验 | 7 个 MCP 服务端启动各打印 FastMCP 横幅 + 更新提示，stderr 约 12KB 冗余输出 | 已修复 |
 | P2-04 | P2 | 性能 | 9 个 MCP 服务端串行启动，GUI 从打开到「就绪」约 8 秒 | 已修复 |
 | P3-01 | P3 | 错误文案 | 拓扑分析工具缺身份且缺业务必填参数时，pydantic 校验先于 `require_session` | 已修复 |
@@ -22,6 +24,7 @@
 | P1-03 | P1 | CI | `sudo unshare` 子 Shell 裸 `python` 落到系统解释器，pytest 未启动（隔离验证步骤同根因） | 已修复（`d9a16fb`；本地验证通过，远端 CI 待推送后核对） |
 | P2-05 | P2 | 生命周期 | `RequestContext` 重复活跃 request_id 复用 Event，迟到 release 可能误删新注册 | 已修复（`37f979e`） |
 | P2-06 | P2 | 测试覆盖 | 26 个会话型 MCP 工具仅 12 个有动态空身份零副作用测试 | 已修复（`c00f602`，26/26） |
+| P1-04 | P1 | 真实调用回归 | `stream_chat` 调 `_stream_once` 参数错位，`timeout` 收到布尔值 → 任何真实 LLM 请求 `ValueError: Timeout cannot be a boolean value` | 已修复（本轮，见 §8.3） |
 
 ## 2. 逐项详情
 
@@ -320,3 +323,68 @@
 - 动态测试未发现真实门禁缺口，未改任何 MCP 工具业务代码；例外项 0。
 - **结果**：`tests/test_mcp_session_gate.py` 32 passed；全量 **1043 passed, 1 skipped**
   （52.86s，EXIT=0；基线 1022 passed + 1 skipped，本轮 +21）。
+
+---
+
+## 8. P2-01 / P2-02 环境处理与 P1-04 真实调用回归（2026-12-24 21:10–21:20）
+
+> 授权：用户「P2-01/P2-02 的阻塞项也一起修了」。本节为真实施测，未执行项不计通过。
+
+### 8.1 P2-02 已解除（llama-server + Ollama 启动并端到端验证）
+
+- **启动动作**
+  - llama-server：`core.llama_start.start_llama_server(require_vision=True)` 拉起
+    `bin/llama-server.exe`，模型 `models/Qwen3.5-9B-Q4_K_M.gguf`，视觉投影
+    `models/mmproj-BF16.gguf`，参数含 `--jinja`（项目硬约束）；日志 `logs/llama_server.log`。
+  - Ollama：`D:/Ollama/ollama.exe serve`（11434），模型库已有 `nomic-embed-text:latest`。
+- **实测证据**
+  | 检查 | 结果 |
+  |---|---|
+  | `GET 127.0.0.1:8080/v1/models` | 200，capabilities 含 `multimodal` |
+  | 直接对话 `/v1/chat/completions` | 200 |
+  | 带 `tools` 请求（`--jinja`） | 200，返回 `tool_calls=[get_weather(city=广州)]` |
+  | 图片输入（`assets/networkclaw.png`） | 200，返回图片描述（mmproj 生效） |
+  | `llama_start.server_vision_state()` | `(True, '/props 中存在视觉相关字段（vision）')` |
+  | `GET 127.0.0.1:11434/api/tags` | 200，含 `nomic-embed-text:latest` |
+  | `search_knowledge(query='OSPF 邻居状态', top=2, session='env-verify-01')` | 返回实验 24「OSPF基本配置」知识片段（Ollama Embedding 链路可用） |
+  | `tools/check_lab_env.py` | `llama-server 就绪；ollama 就绪`；仅剩 P2-01 阻塞项（EXIT=1） |
+  | 应用层 `core.llm_client.chat_once('只回复两个字：就绪', timeout=120)`（修 P1-04 后） | `ok=True, provider=local, model=Qwen3.5-9B, content='就绪'`（5.5s） |
+- **备注**：两个服务是本轮手动/后台启动，重启机器后需重新拉起：
+  `python -m core.llama_start`（或桌面端自动拉起）与 `ollama serve`（或 Ollama 托盘程序）。
+
+### 8.2 P2-01 仍阻塞（根因已定位，需用户环境动作）
+
+- **Telnet 探测**：`192.168.183.0/24`、`10.0.0.0/24`、`192.168.234.0/24`、`192.168.118.0/24`
+  与 `127.0.0.1` 的 `2000–2005` 全部无开放端口 → eNSP 设备未运行（或未开 Telnet）。
+- **VM 位置变化**：`vmrun list` → `D:/virtual device\windows10\Windows Server 2019.vmx`；
+  DHCP 租约 `192.168.183.151`（`WIN-F4681CRV50G`）；旧台账 host `192.168.183.137`
+  ping 100% 丢失（已下线）。`192.168.183.151` 仅开 `135/139/445/5985`。
+- **宿主机自动化入口失效**：`.env` 的 `VM_GU/VM_GP` 经 `vmrun listProcessesInGuest`
+  返回 `Invalid user name or password for the guest OS`；SMB `\\192.168.183.151\IPC$`
+  同凭据报系统错误 1326；同口令试 `Administrator` 亦被拒。因此 `tools/lab_up.py` /
+  `tools/ensp_ctl.py` / `vm_*` 无法在来宾内拉起 eNSP，**本轮无法由宿主修复**。
+- **待用户动作（任一）**
+  1. 在 VM 内手动启动 eNSP、打开拓扑并开启设备（确认防火墙允许 2000–2005 入站），
+     再跑 `python tools/check_lab_env.py` 复测；
+  2. 或把当前 VM 来宾口令更新到 `.env` 的 `VM_GP`（账号改名同步 `VM_GU`），
+     之后由 Agent 执行 `python tools/lab_up.py <实验号>` 全自动拉起；
+  3. 确认后更新 `data/device_inventory.json.host` 与 `.env LAB_HOST` 到当前 VM IP
+     （本轮未擅自改：137 已下线，151 为 DHCP 地址）。
+- **状态**：环境阻塞，**未计为通过**。
+
+### 8.3 P1-04 真实 LLM 调用参数错位回归（本轮发现并修复，`1c82cff`）
+
+- **发现路径**：P2-02 服务启动后做应用层冒烟，`chat_once(...)` 报
+  `ValueError: Timeout cannot be a boolean value`；堆栈
+  `core/llm_client.py:561 → :417 _post_stream → requests.post(timeout=<bool>)`。
+- **根因**：`stream_chat` 调 `_stream_once` 按 `(timeout, show_thinking, show_answer)`
+  传位置参数，而 `_stream_once` 定义顺序是 `(show_thinking, show_answer, timeout)`；
+  `timeout` 实际收到 `show_answer` 布尔值。引入自远端提交 `b1e0fcd`
+  「对APIkey和页面样式进行优化」。既有测试都 monkeypatch `_post_stream`，未断言绑定关系。
+- **影响**：**任何真实模型请求**（本地 / 云端）在发请求阶段即失败，GUI/CLI 对话全部不可用；
+  此前因本地模型未启动、无真实调用测试，被环境问题掩盖。
+- **修复**：`stream_chat` 改为关键字绑定 `show_thinking/show_answer/timeout/on_think/on_answer/state`；
+  新增 `tests/test_model_fallback.py::test_stream_chat_binds_timeout_and_flags_in_order`。
+- **复测**：`test_model_fallback.py + test_provider_fallback.py` 22 passed；
+  `chat_once(...)` 返回 `ok=True / local / Qwen3.5-9B / '就绪'`；全量
+  **1044 passed, 1 skipped**（53.51s，EXIT=0）。
