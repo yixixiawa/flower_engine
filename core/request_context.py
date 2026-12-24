@@ -29,7 +29,7 @@ from __future__ import annotations
 import itertools
 import threading
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from core.session_skills import SessionError
@@ -41,16 +41,39 @@ if TYPE_CHECKING:
 #: 即便未来换解释器，版本号只用于「判断是否同一请求」的比较，偶发重复无副作用。
 _VERSION = itertools.count(1)
 
-#: request_id -> 取消事件。由 create() 注册活跃请求，终态 release() 移除；
+
+class RequestIdConflictError(SessionError):
+    """request_id 冲突：同一 ID 已有活跃请求（P2-05）。
+
+    继承 SessionError 以沿用项目既有身份错误的捕获口径；调用方不得把冲突当成
+    普通取消吞掉——必须等原请求 release() 或换新 ID 再创建。
+    """
+
+
+@dataclass(slots=True)
+class _Registration:
+    """取消注册表登记项：事件 + 所有权令牌（P2-05）。
+
+    token 在 create() 内新建，只保存在对应 RequestContext 与登记项中。
+    release()/cancelled() 必须同时比对 token，保证旧 context 的迟到/重复调用
+    不能删除或读取同 ID 新注册的取消状态。
+    """
+
+    token: object
+    event: threading.Event
+
+
+#: request_id -> 登记项。由 create() 注册活跃请求，终态 release() 移除；
 #: 查询与取消都不再惰性创建条目，避免注册表随请求数无限增长（全局隔离 Phase 3）。
 _REGISTRY_LOCK = threading.Lock()
-_CANCEL_EVENTS: dict[str, threading.Event] = {}
+_CANCEL_EVENTS: dict[str, _Registration] = {}
 
 
 def _existing_event(request_id: str) -> threading.Event | None:
     """只读查询已登记的取消事件；绝不创建新条目。"""
     with _REGISTRY_LOCK:
-        return _CANCEL_EVENTS.get(str(request_id))
+        reg = _CANCEL_EVENTS.get(str(request_id))
+        return reg.event if reg is not None else None
 
 
 def cancel_request(request_id: str) -> None:
@@ -59,6 +82,9 @@ def cancel_request(request_id: str) -> None:
     只标记该请求的取消事件，不影响其它请求。语义（全局隔离 Phase 3）：
     - 空、未知或已 release 的 request_id 一律 no-op，不重建孤儿条目；
     - 因此不支持「先取消、后开始」，调用方须在请求创建后再取消。
+    - P2-05：按 rid 定位「当前活跃登记项」，因此作用于该 ID 的最新活跃请求；
+      旧代次调用方的迟到 cancel 无法区分代次（API 无 token）。这是按 ID 取消的
+      固有语义，不新增第二套取消 API。
     """
     rid = str(request_id or "").strip()
     if not rid:
@@ -88,6 +114,8 @@ class RequestContext:
     #: Phase 5：请求启动时冻结的模型路由结论。None 表示调用方未冻结，
     #: 由 Agent 在进入模型调用前按当时的策略快照决定（兼容 CLI/旧调用方）。
     route: "RouteSnapshot | None" = None
+    #: P2-05 注册所有权令牌：仅 create() 填写；直接构造的 context 不拥有注册项。
+    _reg_token: object | None = field(default=None, repr=False, compare=False)
 
     @classmethod
     def create(cls, session: str = "", workspace_id: str | None = None,
@@ -97,6 +125,10 @@ class RequestContext:
 
         workspace_id 未显式给出时，由 session 反查；查不到落到 default，
         与 Phase 2 ``workspace_for_session`` 的兜底一致，绝不隐式访问「全局设备」。
+
+        活跃 request_id 必须唯一：同 ID 已有活跃请求时抛
+        :class:`RequestIdConflictError`（不再 ``setdefault`` 复用同一 Event）。
+        检查与注册在同一把锁内完成，并发创建同 ID 只有恰好一个成功。
         """
         sid = str(session or "").strip() or "default"
         ws = str(workspace_id).strip() if workspace_id else ""
@@ -108,8 +140,14 @@ class RequestContext:
             except Exception:  # noqa: BLE001  台账不可用不能阻断提问
                 ws = "default"
         rid = str(request_id).strip() or uuid.uuid4().hex
+        token = object()
         with _REGISTRY_LOCK:
-            _CANCEL_EVENTS.setdefault(rid, threading.Event())
+            if rid in _CANCEL_EVENTS:
+                raise RequestIdConflictError(
+                    f"request_id 冲突：{rid!r} 已有活跃请求，拒绝复用取消状态；"
+                    "请等待原请求释放或使用新的 request_id")
+            _CANCEL_EVENTS[rid] = _Registration(token=token,
+                                                event=threading.Event())
         return cls(
             workspace_id=ws or "default",
             session_id=sid,
@@ -117,6 +155,7 @@ class RequestContext:
             context_version=next(_VERSION),
             device_id=str(device_id or "").strip(),
             route=route,
+            _reg_token=token,
         )
 
     @property
@@ -129,14 +168,27 @@ class RequestContext:
         cancel_request(self.request_id)
 
     def cancelled(self) -> bool:
-        """只读查询取消标志；已释放/未知请求返回 False，绝不重建 Event。"""
-        ev = _existing_event(self.request_id)
-        return bool(ev is not None and ev.is_set())
+        """只读查询取消标志；已释放/未知/非本 context 所有者一律返回 False。
+
+        P2-05：必须确认当前登记项仍属于本 context（token 一致）；若旧 context 已
+        释放、同一 request_id 被新请求合法复用，旧 context 读到的是 False，
+        不会串到新请求的取消状态，也绝不重建 Event。
+        """
+        with _REGISTRY_LOCK:
+            reg = _CANCEL_EVENTS.get(self.request_id)
+            owned = reg is not None and reg.token is self._reg_token
+            return bool(owned and reg.event.is_set())
 
     def release(self) -> None:
-        """请求结束后释放取消条目，避免 registry 随请求数无限增长（幂等）。"""
+        """请求结束后释放取消条目，避免 registry 随请求数无限增长（幂等）。
+
+        P2-05：仅当登记项的所有权令牌与本 context 一致时才移除；旧 context 的
+        迟到/重复 release 不会删除后来复用同一 request_id 的新注册。
+        """
         with _REGISTRY_LOCK:
-            _CANCEL_EVENTS.pop(self.request_id, None)
+            reg = _CANCEL_EVENTS.get(self.request_id)
+            if reg is not None and reg.token is self._reg_token:
+                del _CANCEL_EVENTS[self.request_id]
 
     def as_dict(self) -> dict:
         return {

@@ -199,3 +199,95 @@ def test_run_patrol_own_context_released(monkeypatch):
     workflow_patrol.run_patrol(session="patrol-sid", workspace_id="default")
     assert observed and observed[0]["active"] is True
     assert len(rc._CANCEL_EVENTS) == 0
+
+
+# ---------------------------------------------------------------- P2-05 重复 ID 与所有权
+def test_duplicate_active_request_id_is_rejected():
+    first = RequestContext.create(session="A", request_id="dup-id")
+    with pytest.raises(rc.RequestIdConflictError) as ei:
+        RequestContext.create(session="B", request_id="dup-id")
+    assert isinstance(ei.value, rc.SessionError), "冲突应沿用项目身份异常口径"
+    assert len(rc._CANCEL_EVENTS) == 1, "拒绝重复创建不得改动原登记"
+    # 原请求仍可正常取消、不与他人共享 Event
+    first.cancel()
+    assert first.cancelled() is True
+    first.release()
+    assert len(rc._CANCEL_EVENTS) == 0
+
+
+def test_released_id_can_be_reused_with_fresh_event():
+    old = RequestContext.create(session="A", request_id="reuse-id")
+    old.cancel()
+    old.release()
+    new = RequestContext.create(session="B", request_id="reuse-id")
+    assert new.request_id == "reuse-id"
+    assert new.cancelled() is False, "新请求必须拿到全新的未取消 Event"
+    new.release()
+    assert len(rc._CANCEL_EVENTS) == 0
+
+
+def test_stale_release_does_not_remove_new_registration():
+    old = RequestContext.create(session="A", request_id="reuse-release")
+    old.release()
+    new = RequestContext.create(session="B", request_id="reuse-release")
+    old.release()  # 迟到/重复释放
+    assert "reuse-release" in rc._CANCEL_EVENTS, "迟到 release 不得删除新注册"
+    new.cancel()
+    assert new.cancelled() is True
+    old.release()
+    assert "reuse-release" in rc._CANCEL_EVENTS
+    new.release()
+    assert len(rc._CANCEL_EVENTS) == 0
+
+
+def test_stale_context_cancelled_does_not_read_new_registration():
+    old = RequestContext.create(session="A", request_id="reuse-read")
+    old.cancel()
+    old.release()
+    new = RequestContext.create(session="B", request_id="reuse-read")
+    assert old.cancelled() is False, "旧 context 不得读新注册的取消状态"
+    assert new.cancelled() is False
+    new.cancel()
+    assert new.cancelled() is True
+    assert old.cancelled() is False
+    new.release()
+    assert len(rc._CANCEL_EVENTS) == 0
+
+
+def test_directly_constructed_context_has_no_registry_ownership():
+    plain = RequestContext(workspace_id="default", session_id="A",
+                           request_id="unregistered", context_version=1)
+    assert plain.cancelled() is False
+    plain.release()
+    assert "unregistered" not in rc._CANCEL_EVENTS
+
+
+def test_concurrent_same_request_id_only_one_succeeds():
+    n = 8
+    barrier = threading.Barrier(n)
+    results: list[str] = []
+    owners: list[RequestContext] = []
+    lock = threading.Lock()
+
+    def work(i: int) -> None:
+        barrier.wait()
+        try:
+            ctx = RequestContext.create(session=f"S{i}", request_id="race-id")
+        except rc.RequestIdConflictError:
+            with lock:
+                results.append("conflict")
+            return
+        with lock:
+            results.append("ok")
+            owners.append(ctx)
+
+    threads = [threading.Thread(target=work, args=(i,)) for i in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results.count("ok") == 1, f"并发同 ID 只允许一个成功：{results}"
+    assert results.count("conflict") == n - 1
+    assert len(rc._CANCEL_EVENTS) == 1
+    owners[0].release()
+    assert len(rc._CANCEL_EVENTS) == 0
