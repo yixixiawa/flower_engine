@@ -86,3 +86,43 @@ async def test_gui_ask_early_terminal_releases_cancel_entry(_qt_app):
     await gw.AgentWorker._ask(fake, {"sid": "A", "text": "你好"})
     assert any("已收口" in line for line in logs)
     assert len(rc._CANCEL_EVENTS) == 0
+
+
+@pytest.mark.anyio
+async def test_gui_switch_during_running_request_keeps_frozen_identity(_qt_app, monkeypatch):
+    """S2：GUI 提问运行期间切到 B，A 的请求身份与取消条目归属不变。"""
+    from core import request_context as rc
+    from core import session_skills as ss
+    from core.conversation_service import ConversationResult
+    from gui import worker as gw
+
+    captured: dict = {}
+
+    class FakeService:
+        def __init__(self, hub):
+            pass
+
+        async def run(self, text, **kwargs):
+            ss.use_session("B")   # 请求执行中，用户切到 B
+            captured["session"] = kwargs.get("session")
+            captured["context"] = kwargs.get("context")
+            captured["current_during_run"] = ss.current()
+            return ConversationResult("来自 A", {"kind": "agent"})
+
+    monkeypatch.setattr(gw, "ConversationService", FakeService)
+    monkeypatch.setattr(gw, "get_provider", lambda name: type(
+        "P", (), {"name": name, "model": name})())
+    monkeypatch.setattr(gw, "decide_route", lambda *a, **k: SimpleNamespace(
+        snapshot=lambda: None))
+    monkeypatch.setattr(gw, "load_policy", lambda: object())
+    monkeypatch.setattr(gw, "find_mmproj", lambda *a, **k: None)
+
+    ss.use_session("A")
+    worker = gw.AgentWorker()
+    await worker._ask({"text": "你好", "sid": "A"})
+
+    assert captured["session"] == "A"
+    assert captured["context"].session_id == "A"
+    assert captured["current_during_run"] == "B"
+    assert ss.current() == "B"
+    assert len(rc._CANCEL_EVENTS) == 0

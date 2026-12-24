@@ -69,3 +69,23 @@ rg -n "call_tool\(" --glob "*.py" .
 - Phase 2 的主要缺口：`ConversationService` context/session 一致性、`McpHub.call_tool` 空 session 伪造透传、GUI/Workflow 入口与 `_session_drifted` 兼容边界、MCP 分析类工具缺 `require_session` 统一核对。
 - Phase 3 的主要缺口：`_CANCEL_EVENTS` 读取创建/释放后重建/未知 id 创建，无注册表回落定量测试。
 - 以上均在后续 Phase 逐项修复并回写本清单（Phase 5 更新 current 版）。
+
+---
+
+## 6. Phase 5 回写：回退路径最终状态（HEAD `41f3575`）
+
+| 原回退路径 | 最终状态 | 证据 / 兼容边界 |
+|---|---|---|
+| `capture_topology.py` 空 session 进 `auto_inspect` | **已封闭**：`require_session` 前置，截图/模型/写盘均不发生 | `mcp_tools/tools/capture_topology.py:28`；`tests/test_topology_snapshot_isolation.py:45` |
+| `auto_topology._resolve_paths("")` / `load_snapshot("")` / `_save_snapshot` | **已拆分**：会话 API 空 session 抛 `SessionError`；`cli_snapshot_paths/cli_load_snapshot/cli_context_for_model` 显式 CLI-only | `core/auto_topology.py:58-179` |
+| `topology_flood._resolve_load_path/_resolve_save_path` 回落 `SNAPSHOT_PATH` | **已封闭**：会话无快照返回 None；CLI 走 `cli_load_snapshot/cli_save_snapshot/cli_snapshot_age_min` | `core/topology_flood.py:951-1061` |
+| `topology_repository` 六口空 session 回落全局 | **已封闭**：会话口抛 `SessionError`；`cli_*` 六口显式全局 | `core/topology_repository.py:93-224` |
+| 7 个拓扑分析 MCP 工具缺 `require_session` | **已封闭**：全部前置身份校验 | `mcp_tools/tools/analyze_*.py`、`validate_topology.py`、`compare_topology_snapshots.py`、`find_network_path.py` |
+| `ConversationService` / `run_agent` context/session 不一致 | **已封闭**：`resolve_session()` 冲突抛 `SessionError` | `core/request_context.py`、`core/conversation_service.py`、`core/agent.py` |
+| `McpHub.call_tool` 空 session 伪造透传 | **已封闭**：schema 带 session 时无条件覆盖为可信值 | `mcp_tools/client.py:284-296` |
+| `gui/worker._ask` 空 sid 落 `default` | **已封闭**：缺 sid 拒绝执行 | `gui/worker.py:485-493` |
+| `_CANCEL_EVENTS` 读取/迟到取消重建 | **已封闭**：只读查询不创建，未知/已释放 id no-op，全终态释放 | `core/request_context.py:42-130` |
+| `data_report.collect("")` / `device_manual._resolve_session("")` / `_manual_common.where("")` | **保留（UI/CLI 兼容边界）**：业务路径已显式传冻结 sid；`where()` 仅文案 | `core/data_report.py:128-144`、`core/device_manual.py:74-85`、`mcp_tools/tools/_manual_common.py:14-20`；`tests/test_cli_compat_boundaries` 与 `test_mcp_where_is_display_only` 锁定 |
+
+**Phase 5 新发现的未封闭回退（计划外，列入问题清单待决策）**：
+`mcp_tools/tools/{workflow_report_overview,export_workflow_report,run_patrol_workflow,read_device_manual,list_device_manuals,recent_device_history,search_knowledge}.py` 在可信 session 为空时沿 `data_report.collect("")` / `device_manual._resolve_session("")` / `RequestContext.create("")` 回退 `current()` 或 `default`；`export_workflow_report` 会落盘到当前会话目录。MCP 服务端路径属于独立请求入口，与「显式 CLI 兼容入口除外」的口径存在冲突。

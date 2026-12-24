@@ -77,3 +77,23 @@ rg -n "call_tool\(" --glob "*.py" .
 2. **Phase 2（P1）**：`ConversationService` 同传 `context` 与 `session` 一致性校验；`McpHub.call_tool` 空 session 时仍可能透传伪造 session；GUI/Workflow 入口与 `_session_drifted` 无 context 分支边界固化。
 3. **Phase 3（P2→按 P1）**：`_CANCEL_EVENTS` 读取创建、release 后重建、未知 id 创建；需全终态释放 + 注册表回落定量测试。
 4. **Phase 4（P2）**：按上表逐项固化分级（展示指针/会话数据/工作区台账/CLI 全局入口），不机械消灭全局变量。
+
+---
+
+## 6. Phase 5 回写：与最终代码状态对齐（HEAD `41f3575`）
+
+> 本小节为 Phase 5 验收回写，保留 §1–§5 的 Phase 0 原始证据不改，便于对照整改前后。
+> 对应提交：`99a101a`（Phase 1）、`63dcde0`（Phase 2）、`a30c94b`（Phase 3）、`41f3575`（Phase 4）。
+
+| 条目 | Phase 0 状态 | Phase 5 最终状态 | 证据 |
+|---|---|---|---|
+| `capture_topology` 等 7 个拓扑分析工具 | 缺 `require_session` | **已封闭**：全部在截图/模型/写盘前调用 `_bootstrap.require_session` | `mcp_tools/tools/{capture_topology,validate_topology,analyze_device_impact,analyze_link_impact,analyze_redundancy,find_network_path,compare_topology_snapshots}.py` |
+| `auto_topology` / `topology_flood` / `topology_repository` 空 session 全局回退 | 空 session 读写全局 | **已拆分**：会话 API 空身份抛 `SessionError`；`cli_*` 显式承担全局路径；无快照不回落全局 | `core/auto_topology.py:58-179`、`core/topology_flood.py:951-1061`、`core/topology_repository.py:31-226` |
+| `session_skills._pinned/_cache/.current` | 展示指针，业务可能回落 | **保留展示，业务禁读**：GUI/Workflow/Service/Agent 全链路用冻结 `RequestContext`；测试锁定指针污染 | `core/session_skills.py:52-57`、`tests/test_global_state_boundaries.py` |
+| `ConversationService` / `run_agent` / `WorkflowEngine` context 与 session 同传 | 不校验一致 | **一致性校验**：冲突抛 `SessionError`；无 context 分支限定 CLI/测试 | `core/request_context.py::resolve_session`、`core/conversation_service.py`、`core/agent.py`、`core/workflow_engine.py` |
+| `McpHub.call_tool` session 注入 | 仅非空可信 session 覆盖 | **无条件覆盖**：schema 带 `session` 即覆盖（含空可信值），杜绝伪造透传 | `mcp_tools/client.py:284-296` |
+| `gui/worker._ask` 缺 sid | 静默落 `default` | **显式拒绝**：缺 sid 不创建 RequestContext、不发请求事件；终态与早退均 `release()` | `gui/worker.py:485-543,638` |
+| `_CANCEL_EVENTS` | 读取/迟到取消惰性重建 | **生命周期收敛**：`create()` 注册、只读查询不创建、迟到大取消 no-op、全终态 `release()` | `core/request_context.py:42-130`、`core/workflow_patrol.py`、`tests/test_cancel_registry_lifecycle.py` |
+| 进程级配置/能力缓存、锁、workspace 台账 | 作用域未标注 | **五要素注释固化**：作用域/所有者/生命周期/并发保护/共享理由；测试验证缓存键不含会话字段、台账按 workspace 前缀隔离 | `core/{user_config,providers,llm_client,ollama_interface,device_registry,config_snapshot,workflow_approval,device_manual}.py`、`tests/test_global_state_boundaries.py` |
+
+**Phase 5 新发现（未在本专项修改，见 `MD/reports/functional_issues_checklist.md`）**：`workflow_report_overview` / `export_workflow_report` / `run_patrol_workflow` / `read_device_manual` / `list_device_manuals` / `recent_device_history` / `search_knowledge` 等 MCP 工具在可信 session 为空时仍回退 `session_skills.current()` 或落 `default`；其中 `export_workflow_report` 会真实写盘。属历史「留空＝当前对话」设计，与 FixPlan §8 严格口径存在冲突，需用户决定是否扩展整改范围。
