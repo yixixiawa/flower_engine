@@ -137,7 +137,8 @@ class McpHub:
     用法：
         async with McpHub() as hub:
             tools = await hub.list_tools()          # 聚合后的工具清单
-            print(await hub.call_tool("search_knowledge", {"query": "S5700"}))
+            print(await hub.call_tool("search_knowledge", {"query": "S5700"},
+                                      session="self-check"))
     """
 
     def __init__(self, servers: dict[str, str] | None = None):
@@ -312,7 +313,8 @@ async def _self_check():
             "intent": "配置OSPF宣告网段", "vendor": "Huawei", "device_type": "router",
         }))
         print("\n--- 调用 search_knowledge ---")
-        print(await hub.call_tool("search_knowledge", {"query": "S5700 适用什么场景"}))
+        print(await hub.call_tool("search_knowledge", {"query": "S5700 适用什么场景"},
+                                  session="self-check"))
 
 
 if __name__ == "__main__":

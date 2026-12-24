@@ -1,7 +1,7 @@
 """MCP 工具 read_device_manual：读某台设备的操作手册。
 
 作用点：**读手册**。操作设备前先读它：常用配置、注意事项。
-默认当前对话；显式传 session 才跨对话只读（用户问「上次那个会话」时才用）。
+`session` 由客户端可信注入且必填；跨对话只读时由可信侧传入目标会话标识。
 """
 from __future__ import annotations
 
@@ -13,12 +13,14 @@ def read_device_manual(device: str, session: str = "") -> str:
 
     Args:
         device: 设备名或地址，例如 SW1 / LSW1 / 192.168.1.10:2003 / COM3
-        session: 可选，显式读取**其他对话**的手册（用户问「上次那个会话」时才用）；
-            留空表示当前对话
+        session: 会话标识（客户端可信注入，必填；留空直接拒绝）
     """
     from core import device_manual, device_registry
+    from mcp_tools.tools import _bootstrap
     from mcp_tools.tools._manual_common import resolve, truncate_manual
 
+    if err := _bootstrap.require_session(session, "读取设备手册"):
+        return err
     r, err = resolve(device, session)
     if r is None:
         # 歧义必须拒绝（同名两台，读错就是串味）；「查无此设备」则按旧语义回答

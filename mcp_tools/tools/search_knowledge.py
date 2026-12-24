@@ -23,12 +23,15 @@ def search_knowledge(query: str, top: int = 3, session: str = "") -> str:
     Args:
         query: 检索问题，例如"S5700 适用什么场景"
         top: 返回片段数，默认 3
-        session: 会话标识（客户端可信注入，fixplan6 Phase 1）。仅影响索引
-            重建时纳入哪一段运行日志摘要；留空表示不取摘要，不读全局指针。
+        session: 会话标识（客户端可信注入，必填；留空直接拒绝）。仅影响索引
+            重建时纳入哪一段运行日志摘要，不读全局指针。
     """
     from core.rag import build_index as build_knowledge_index
     from core.rag import retrieve_ex
+    from mcp_tools.tools import _bootstrap
 
+    if err := _bootstrap.require_session(session, "检索知识库"):
+        return err
     try:
         if not query.strip():
             return "query 不能为空"

@@ -21,11 +21,14 @@ def recent_device_history(device: str, n: int = 10, session: str = "") -> str:
     Args:
         device: 设备名或地址，例如 SW1 / LSW1 / 192.168.1.10:2003 / COM3
         n: 返回最近 n 条，默认 10
-        session: 可选，显式查看**其他对话**里该设备的历史；留空表示当前对话
+        session: 会话标识（客户端可信注入，必填；留空直接拒绝）
     """
     from core import device_manual, device_registry
+    from mcp_tools.tools import _bootstrap
     from mcp_tools.tools._manual_common import resolve, where
 
+    if err := _bootstrap.require_session(session, "查看设备命令历史"):
+        return err
     r, err = resolve(device, session)
     if r is None:
         # 歧义：绝不猜（猜错就是把别的设备历史当成本设备经验）

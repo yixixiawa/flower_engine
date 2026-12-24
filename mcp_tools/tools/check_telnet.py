@@ -21,6 +21,10 @@ def check_telnet(host: str, port: int = DEFAULT_TELNET_PORT,
         port: Telnet 端口，默认 23
         session: 会话标识（由客户端可信注入），用于把设备登记到正确工作区
     """
+    from mcp_tools.tools import _bootstrap
+
+    if err := _bootstrap.require_session(session, "探测 Telnet 连通性"):
+        return err
     if not (host or "").strip():
         return "host 不能为空"
 

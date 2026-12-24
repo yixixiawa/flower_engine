@@ -182,7 +182,7 @@ def test_search_knowledge_reports_degradation(monkeypatch):
         degraded = True
 
     monkeypatch.setattr(rag, "retrieve_ex", lambda q, n_results=3: Degraded())
-    out = sk.search_knowledge("BGP 邻居起不来")
+    out = sk.search_knowledge("BGP 邻居起不来", session="test-sid")
     assert "不可用" in out
     assert "不是「知识库中没有相关内容」" in out
     assert "不要凭记忆编造" in out
@@ -201,14 +201,14 @@ def test_search_knowledge_reports_no_match(monkeypatch):
         degraded = False
 
     monkeypatch.setattr(rag, "retrieve_ex", lambda q, n_results=3: NoMatch())
-    out = sk.search_knowledge("随便问问")
+    out = sk.search_knowledge("随便问问", session="test-sid")
     assert "没有找到" in out
     assert "不可用" not in out
 
 
 def test_search_knowledge_empty_query():
     from mcp_tools.tools import search_knowledge as sk
-    assert sk.search_knowledge("   ") == "query 不能为空"
+    assert sk.search_knowledge("   ", session="test-sid") == "query 不能为空"
 
 
 def test_mcp_client_detects_duplicate_names():

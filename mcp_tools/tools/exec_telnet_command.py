@@ -115,7 +115,10 @@ def exec_telnet_command(command: str, host: str, username: str = "", password: s
     """
     from core import device_conn
     from core.command_guard import audit, check
+    from mcp_tools.tools import _bootstrap
 
+    if err := _bootstrap.require_session(session, "通过 Telnet 执行命令"):
+        return err
     command = (command or "").strip()
     if not command:
         return "command 不能为空"

@@ -81,19 +81,25 @@ session/<会话标识>/skill/<设备名>/history.jsonl     命令历史
 session/.current                                   当前会话指针
 ```
 
-「当前会话」由主程序开对话时写入 `session/.current`（GUI 切换会话也会更新），
-本服务端每次调用前读取，因此**切换会话无需重连**。其他对话的设备记忆不会
-出现在这些工具里——这是刻意隔离。用户明确问「上次那个会话」时，才用
-`list_session_skills` 拿会话标识，再以 `session=` 参数显式跨会话只读。
+「当前会话」由主程序开对话时写入 `session/.current`（GUI 切换会话也会更新）。
+**MCP 会话身份硬约束（全局状态隔离 FixPlan §8，P1-01/P1-02 修复）**：
+所有带 `session` 参数的 MCP 工具（含手册、命令、报告、巡检、知识、拓扑共 26 个）
+统一由 `mcp_tools.tools._bootstrap.require_session` 强制非空；可信身份为空时直接
+返回「缺少会话标识」，**绝不回退 `.current`、`default` 或全局路径，也不写盘**。
+「留空＝当前对话」仅保留给显式 CLI 入口与 UI 展示层（`core.data_report`、
+`core.device_manual._resolve_session`）。正常路径由 `McpHub.call_tool` 从冻结的
+`RequestContext.session_id` 可信注入，并无条件覆盖模型伪造的 `session` 参数。
+其他对话的设备记忆不会出现在这些工具里——这是刻意隔离。用户明确问「上次那个会话」时，
+才用 `list_session_skills` 拿会话标识，再以 `session=` 参数显式跨会话只读。
 
 | 工具 | 签名 | 用途 |
 |---|---|---|
-| `list_device_manuals` | `()` | 列出**当前对话**的设备建档情况（手册/仅有历史/未建档，含地址与可查询写法） |
-| `read_device_manual` | `(device, session='')` | 读某台设备的操作手册；`device` 可用名字或地址别名；`session` 非空时读**其他对话** |
+| `list_device_manuals` | `(session='')` | 列出**指定会话**的设备建档情况（手册/仅有历史/未建档，含地址与可查询写法）；session 必填 |
+| `read_device_manual` | `(device, session='')` | 读某台设备的操作手册；`device` 可用名字或地址别名；`session` 由可信侧注入，可跨会话只读 |
 | `create_device_manual` | `(device, vendor='', model='', address='', role='', login='', note='', transport='', host='', port=0, serial_port='', session='')` | 首次建档（先绑地址再建档；重名只在**同一工作区**判重，自动加端口后缀并告知实际名字）。**传了 transport=telnet + host 时会自动 Wiki 化**：抓 `display current-configuration` + 实测拓扑邻居 → 模型生成「拓扑关系 / 配置基线」写进手册；失败只降级不阻断 |
-| `update_device_manual_section` | `(device, section, text, mode='append', title='')` | 写入**当前对话**手册的指定小节；别名会规范化到设备名，未知设备拒绝新建 |
-| `recent_device_history` | `(device, n=10, session='')` | 某设备最近命令历史（自动记录）；接受名字/地址/端口，绑定前后的历史合并返回 |
-| `list_session_skills` | `()` | 所有对话各自的设备技能分布（只读总览，回答「上次那个会话里」用） |
+| `update_device_manual_section` | `(device, section, text, mode='append', title='', session='')` | 写入**指定会话**手册的指定小节；别名会规范化到设备名，未知设备拒绝新建；session 必填 |
+| `recent_device_history` | `(device, n=10, session='')` | 某设备最近命令历史（自动记录）；接受名字/地址/端口，绑定前后的历史合并返回；session 必填 |
+| `list_session_skills` | `(session='')` | 所有对话各自的设备技能分布（只读总览，回答「上次那个会话里」用）；session 必填，仅用于标注「当前对话」 |
 
 **设备身份解析（区分设备的关键）**：手册与历史都按「设备名」落目录
 （`session/<sid>/skill/<名>/`），而同一个设备有很多写法：用户口头名、登记名、
@@ -117,14 +123,15 @@ session/.current                                   当前会话指针
 
 把**一轮工作流**（会话 → 设备 → 逐轮调用 → 命令 → 验收）汇总成一份自包含报告。
 数据来自三处只读源：会话技能目录（手册 + 命令历史）、运行日志（LLM/工具调用 + 事件）、
-实验报告（`data/lab_reports/`）。默认只导**当前对话**，其他对话只报数量、不搬内容；
-复盘别的对话时显式传 `session=`（只读，不改指针）。
+实验报告（`data/lab_reports/`）。MCP 入口 `session` 必填（客户端可信注入，空身份直接拒绝，
+不会误把别的会话写盘）；只导出/统计 `session` 对应的会话，其他对话只报数量、不搬内容。
+CLI 可直接运行 `python -m core.data_report`，留空才回退当前指针。
 
 | 工具 | 签名 | 用途 |
 |---|---|---|
-| `export_workflow_report` | `(session='', format='md', days=3)` | 导出完整报告：总览 + 每台设备手册与命令序列 + 逐步工具调用（含回显，超长裁剪）+ 过程事件 + 实验报告全文；`format` = md/json/both |
-| `workflow_report_overview` | `(session='')` | 只出统计摘要（不落盘）：设备/手册/命令/模型调用/工具调用次数 |
-| `list_report_sessions` | `()` | 列出可导出报告的会话（当前对话 + 其他对话） |
+| `export_workflow_report` | `(session='', format='md', days=3)` | 导出**指定会话**的完整报告：总览 + 每台设备手册与命令序列 + 逐步工具调用（含回显，超长裁剪）+ 过程事件 + 实验报告全文；`format` = md/json/both；session 必填 |
+| `workflow_report_overview` | `(session='')` | 只出统计摘要（不落盘）：设备/手册/命令/模型调用/工具调用次数；session 必填 |
+| `list_report_sessions` | `(session='')` | 列出可导出报告的会话（本会话 + 其他对话）；session 必填，仅用于标注「当前对话」 |
 
 落盘：`data/data_reports/<时间戳>-<会话>.md` 与 `.json`（JSON 只存结构化数据 + 实验报告路径）。
 CLI：`python -m core.data_report [--session ... --format ... --days ... --list]`。
@@ -141,7 +148,7 @@ CLI：`python -m core.data_report [--session ... --format ... --days ... --list]
 
 | 工具 | 签名 | 用途 |
 |---|---|---|
-| `run_patrol_workflow` | `(devices='', session='', timeout=900)` | 跑一次只读巡检，返回逐步结论与报告路径；`devices` 逗号分隔（留空=本工作区全部） |
+| `run_patrol_workflow` | `(devices='', session='', timeout=900)` | 跑一次只读巡检，返回逐步结论与报告路径；`devices` 逗号分隔（留空=本工作区全部）；`session` 必填，空身份拒绝执行、不落到 `default` |
 
 落盘：`data/workflow_reports/<workflow_id前12位>-<时间戳>.md` 与 `.json`（不入库）。
 审批凭据：`data/workflow_approvals/<token>.json`（一次性、绑定动作+参数摘要+作用域，10 分钟过期）。

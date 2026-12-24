@@ -3,14 +3,15 @@
 > 实测时间：2026-12-24 19:01–19:05（GMT+8）
 > 基线：`41f3575` + Phase 5 测试补充
 > 实测方式：真实启动桌面端 `launcher.py`、真实 `McpHub` 连接 9 个 MCP 服务端、CLI/命令网关/知识库自检、VM 端口连通性探测
-> 处置原则：本清单只登记问题与证据，**未在本次授权内擅自修改**；按 FixPlan §7.9，计划外 P0/P1 问题先报告等待扩展授权。
+> 处置原则：首轮实测只登记问题与证据，按 FixPlan §7.9 计划外 P0/P1 先报告等待扩展授权；
+> 后续用户已授权将 P1-01/P1-02 纳入下一阶段，修复与复测结果见 §4。
 
 ## 1. 总览
 
 | 编号 | 等级 | 类别 | 问题 | 状态 |
 |---|---|---|---|---|
-| P1-01 | P1 | 身份隔离 | MCP 手册/报告/知识工具在可信 session 为空时静默回退 `.current`，`export_workflow_report` 还会真实写盘 | 待授权 |
-| P1-02 | P1 | 身份隔离 | `run_patrol_workflow` 空身份落到 `default` 而非拒绝 | 待授权 |
+| P1-01 | P1 | 身份隔离 | MCP 手册/报告/知识工具在可信 session 为空时静默回退 `.current`，`export_workflow_report` 还会真实写盘 | 已修复 |
+| P1-02 | P1 | 身份隔离 | `run_patrol_workflow` 空身份落到 `default` 而非拒绝 | 已修复 |
 | P2-01 | P2 | 环境阻塞 | VM 在线但仅开放 Windows 服务端口，无 eNSP Telnet 2000-2005；台账 host 为历史 IP | 环境待配置 |
 | P2-02 | P2 | 环境阻塞 | 本地模型 / Ollama Embedding / 图像识别均未启动，对话与知识检索无法端到端验证 | 环境待启动 |
 | P2-03 | P2 | 启动体验 | 7 个 MCP 服务端启动各打印 FastMCP 横幅 + 更新提示，stderr 约 12KB 冗余输出 | 待授权 |
@@ -96,3 +97,30 @@
 | 串口枚举 | ✅ 发现 COM1（本机虚拟串口） |
 | CLI 与知识库一致性 | ✅ `--help` 正常；57 个实验 `mismatched=0` |
 | 失败降级 | ✅ Ollama 不可用、Telnet 拒绝均返回可读建议，未崩溃 |
+
+## 4. P1-01 / P1-02 修复与复测记录
+
+> 授权：用户「P1-01/P1-02 纳入下一阶段，先改再推送」。
+
+- **统一门禁**：`mcp_tools/tools/_bootstrap.py:require_session()` 文案扩展为禁止回退
+  「当前对话 / default / 全局路径」；全部 26 个带 `session` 参数的 MCP 工具入口前置
+  `require_session`，覆盖手册、命令执行、报告、巡检、知识、拓扑六大类。
+- **P1-01 消除 `.current` 读与写盘**：
+  - `workflow_report_overview`、`export_workflow_report`、`list_device_manuals`、
+    `read_device_manual`、`recent_device_history`、`search_knowledge`、
+    `create_device_manual`、`update_device_manual_section`、`check_telnet`、
+    `exec_command`、`exec_telnet_command` 空身份直接拒绝；
+  - `create_device_manual` / `update_device_manual_section` 的文案 `where()` 改为
+    `where(session)`，工具执行路径不再读 `session_skills.current()`；
+  - `list_report_sessions` / `list_session_skills` 补 `session` 参数与门禁，
+    「← 当前对话」标记改为 `s["sid"] == session`，不再调用 `.current()`。
+  - `core/data_report.collect/export` 与 `core/device_manual._resolve_session` 的空身份
+    回退仅保留给显式 CLI 与展示层，注释同步澄清。
+- **P1-02 消除 `default` 巡检落盘**：`run_patrol_workflow` 前置 `require_session`，
+  空身份不再调用 `workflow_patrol.run_patrol()`，不会生成 `default` 会话巡检报告。
+- **测试**：新增 `tests/test_mcp_session_gate.py`（静态门禁覆盖 + 12 个工具空身份零副作用
+  + `.current` 污染防护 + 总览工具 + 可信覆盖伪造）；迁移 3 个存量测试文件的 26 处旧契约
+  （显式传 `session`）；定向 84 项全绿、全量回归通过。
+- **文档**：`docs/mcp_tools.md` 同步 MCP 会话身份硬约束与各工具签名；
+  首轮实测误写的 `data/data_reports/20261224_190421-d80f2ebbd4a6.md` 已从工作区移出至
+  `output/p1_01_repro_export_d80f2ebbd4a6.md` 作为证据留存，不入库。

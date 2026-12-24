@@ -17,14 +17,17 @@ def workflow_report_overview(session: str = "") -> str:
     以及每台设备执行过的命令条数。要看逐条明细请用 export_workflow_report。
 
     Args:
-        session: 会话标识；留空表示当前对话
+        session: 会话标识（客户端可信注入，必填；留空直接拒绝，不回退当前对话）
     """
     from pathlib import Path
 
     from core import data_report, session_skills
+    from mcp_tools.tools import _bootstrap
 
+    if err := _bootstrap.require_session(session, "查看工作流统计摘要"):
+        return err
     try:
-        # session 由客户端可信注入（冻结身份），同时作为「当前会话」来源，
+        # session 已由 require_session 强制非空，同时作为「当前会话」来源，
         # 避免在服务端回退 session_skills.current() 造成切会话后归属漂移。
         data = data_report.collect(session, current_session=session)
     except session_skills.SessionError as e:

@@ -16,6 +16,7 @@ import pytest
 
 from core import device_manual
 from core import device_registry as dr
+from core import session_skills as ss
 
 
 @pytest.fixture
@@ -116,7 +117,7 @@ def test_recent_history_tool_accepts_address(reg):
     reg.bind_name("telnet", "SW1", host="10.0.0.1", port=2001)
     device_manual.append_history("SW1", "display ip routing-table", "ok",
                                  transport="telnet", executed=True)
-    out = recent_device_history("10.0.0.1:2001", 5)
+    out = recent_device_history("10.0.0.1:2001", 5, session=ss.current())
     assert "SW1" in out and "display ip routing-table" in out
 
 
@@ -125,7 +126,7 @@ def test_recent_history_ambiguous_refuses(reg):
 
     reg.bind_name("telnet", "SW1", host="10.0.0.1", port=2001)
     reg.bind_name("telnet", "SW2", host="10.0.0.1", port=2002)
-    out = recent_device_history("10.0.0.1", 5)
+    out = recent_device_history("10.0.0.1", 5, session=ss.current())
     assert "匹配到 2 台" in out and "拒绝猜测" in out
 
 
@@ -149,14 +150,15 @@ def test_list_manuals_shows_history_only_devices(reg):
 
     device_manual.append_history("SW7", "display version", "V", transport="telnet",
                                  executed=True)
-    out = list_device_manuals()
+    out = list_device_manuals(session=ss.current())
     assert "只有历史" in out and "SW7" in out
 
 
 def test_update_section_refuses_unknown_device(reg):
     from mcp_tools.tools.update_device_manual_section import update_device_manual_section
 
-    out = update_device_manual_section("不存在的设备", "常用配置", "sysname X")
+    out = update_device_manual_section("不存在的设备", "常用配置", "sysname X",
+                                       session=ss.current())
     assert "create_device_manual" in out
     root = device_manual.ss.session_dir() / "skill"
     assert not (root / "不存在的设备").exists(), "不能因为拼错名字就新建一台假设备"
@@ -166,7 +168,8 @@ def test_update_section_writes_under_canonical_name(reg):
     from mcp_tools.tools.update_device_manual_section import update_device_manual_section
 
     reg.bind_name("telnet", "SW1", host="10.0.0.1", port=2001)
-    out = update_device_manual_section("10.0.0.1:2001", "常用配置", "sysname SW1")
+    out = update_device_manual_section("10.0.0.1:2001", "常用配置", "sysname SW1",
+                                       session=ss.current())
     assert "SW1" in out
     root = device_manual.ss.session_dir() / "skill"
     assert (root / "SW1" / "SKILL.md").is_file()
@@ -178,7 +181,8 @@ def test_create_manual_uses_effective_name_when_collision(reg):
     from mcp_tools.tools.create_device_manual import create_device_manual
 
     reg.bind_name("telnet", "SW1", host="10.0.0.1", port=2001)
-    out = create_device_manual("SW1", host="10.0.0.2", port=2001, transport="telnet")
+    out = create_device_manual("SW1", host="10.0.0.2", port=2001, transport="telnet",
+                               session=ss.current())
     assert "已被另一台设备占用" in out
     # 手册只落在**实际生效的名字**上：不能出现 SW1 与 SW1-2001 两个目录各有一半记录
     effective = [e["name"] for e in
@@ -204,7 +208,8 @@ def test_serial_com_port_uses_legal_dir_name(reg):
     info = reg.resolve_device("COM3", "")
     assert info["ok"] and info["name"] == "COM3-serial"
 
-    out = create_device_manual("COM3", transport="serial", serial_port="COM3")
+    out = create_device_manual("COM3", transport="serial", serial_port="COM3",
+                               session=ss.current())
     assert "建档失败" not in out
     root = device_manual.ss.session_dir() / "skill"
     assert (root / "COM3-serial" / "SKILL.md").is_file()
@@ -226,7 +231,8 @@ def test_serial_com_port_uses_legal_dir_name(reg):
     info = reg.resolve_device("COM3", "")
     assert info["ok"] and info["name"] == "COM3-serial"
 
-    out = create_device_manual("COM3", transport="serial", serial_port="COM3")
+    out = create_device_manual("COM3", transport="serial", serial_port="COM3",
+                               session=ss.current())
     assert "建档失败" not in out
     root = device_manual.ss.session_dir() / "skill"
     assert (root / "COM3-serial" / "SKILL.md").is_file()

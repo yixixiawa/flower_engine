@@ -231,14 +231,14 @@ def test_report_server_export_tool(out_dir, monkeypatch):
     from mcp_tools import report_server as rs
     monkeypatch.setattr(dr, "REPORT_DIR", out_dir)
     _seed("对话A")
-    out = rs.export_workflow_report()          # 留空 = 当前对话
+    out = rs.export_workflow_report(session="对话A")
     assert "已导出会话「对话A」" in out and "设备 1 台" in out
     assert list(out_dir.glob("*.md"))
 
 
 def test_report_server_rejects_bad_format():
     from mcp_tools import report_server as rs
-    out = rs.export_workflow_report(format="pdf")
+    out = rs.export_workflow_report(format="pdf", session="对话A")
     assert "md / json / both" in out and "pdf" in out
 
 
@@ -246,7 +246,7 @@ def test_report_server_overview_does_not_write(out_dir, monkeypatch):
     from mcp_tools import report_server as rs
     monkeypatch.setattr(dr, "REPORT_DIR", out_dir)
     _seed("对话A")
-    out = rs.workflow_report_overview()
+    out = rs.workflow_report_overview(session="对话A")
     assert "会话：对话A（当前对话）" in out
     assert "设备 1 台" in out and "LSW1：有手册" in out
     assert not list(out_dir.glob("*")), "overview 不应写文件"
@@ -255,7 +255,7 @@ def test_report_server_overview_does_not_write(out_dir, monkeypatch):
 def test_report_server_list_sessions():
     from mcp_tools import report_server as rs
     _seed("对话A")
-    out = rs.list_report_sessions()
+    out = rs.list_report_sessions(session="对话A")
     assert "对话A" in out and "← 当前对话" in out
     assert "export_workflow_report" in out
 
@@ -263,7 +263,7 @@ def test_report_server_list_sessions():
 def test_report_server_list_sessions_empty_when_nothing():
     from mcp_tools import report_server as rs
     use("空对话")          # 无技能、无日志 → 不应被列为可导出会话
-    assert "还没有任何会话" in rs.list_report_sessions()
+    assert "还没有任何会话" in rs.list_report_sessions(session="空对话")
 
 
 def test_report_server_session_error_is_readable():

@@ -79,7 +79,8 @@ def _resolve_session(session: str = "") -> str:
     - 请求执行路径：``session`` 必须来自冻结的 ``RequestContext.session_id``
       （Agent 已显式透传），此时本函数原样返回，绝不读全局指针；
     - CLI / 展示层兼容边界：留空时才回退 ``session_skills.current()``——
-      ``python -m core.device_manual``、老测试与 MCP 无身份的历史调用走这里。
+      ``python -m core.device_manual``、老测试与显式 CLI 入口走这里；
+      MCP 工具入口已由 ``mcp_tools.tools._bootstrap.require_session`` 强制非空。
 
     所有路径与上下文注入函数都经此一处解析，避免「这里用参数、那里读全局」
     的重复推导导致冻结请求被中途改写身份。

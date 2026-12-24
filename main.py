@@ -312,7 +312,8 @@ async def chat_loop(hub: McpHub, mode: str, show_thinking: bool, stream: bool,
                 except json.JSONDecodeError as e:
                     print(f"参数不是合法 JSON：{e}")
                     continue
-                print(f"\n[工具结果] {await hub.call_tool(name, args)}")
+                # 显式 CLI 兼容入口：固定 cli 身份，不读 .current 指针
+                print(f"\n[工具结果] {await hub.call_tool(name, args, session='cli')}")
             elif cmd == "image":
                 target = rest.strip()
                 if not target:

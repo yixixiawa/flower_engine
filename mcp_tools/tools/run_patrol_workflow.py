@@ -24,14 +24,17 @@ def run_patrol_workflow(devices: str = "", session: str = "",
 
     Args:
         devices: 只巡检这些设备，逗号分隔的名称/IP；留空表示本工作区全部设备
-        session: 会话标识；留空表示当前对话（由客户端可信注入）
+        session: 会话标识（客户端可信注入，必填；留空直接拒绝，不落到 default 会话）
         timeout: 整体超时（秒），默认 900
 
     Returns:
         逐步结论摘要 + 报告文件路径。失败步骤会明确标出，不会算成成功。
     """
     from core import workflow_patrol
+    from mcp_tools.tools import _bootstrap
 
+    if err := _bootstrap.require_session(session, "执行只读巡检工作流"):
+        return err
     wanted = [x.strip() for x in str(devices or "").replace("，", ",").split(",")
               if x.strip()]
     try:

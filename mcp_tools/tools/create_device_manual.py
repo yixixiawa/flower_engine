@@ -37,8 +37,11 @@ def create_device_manual(device: str, vendor: str = "", model: str = "",
         session: 会话标识（客户端可信注入），绑定与设备身份归到该会话所属工作区
     """
     from core import device_manual, device_registry, session_skills
+    from mcp_tools.tools import _bootstrap
     from mcp_tools.tools._manual_common import truncate_manual, where
 
+    if err := _bootstrap.require_session(session, "创建设备手册"):
+        return err
     if not (device or "").strip():
         return "建档失败：device 不能为空。请给设备起个名字（如 SW1），地址放在 address 里。"
 
@@ -103,7 +106,7 @@ def create_device_manual(device: str, vendor: str = "", model: str = "",
                 wiki_tail = (f"\n———— Wiki 自动生成未完成 ————\n"
                              f"{type(e).__name__}: {e}（设备不可达或超时；"
                              f"骨架已保留，可稍后手工补全）")
-        return (f"{renamed}已为 {name} 建立手册（{where()}）：{path}\n"
+        return (f"{renamed}已为 {name} 建立手册（{where(session)}）：{path}\n"
                 f"———— 当前骨架 ————\n{truncate_manual(text)}{wiki_tail}")
     return (f"{renamed}{name} 在本会话已有手册，未覆盖。内容如下（如需补充请用 "
             f"update_device_manual_section）：\n{truncate_manual(text)}")

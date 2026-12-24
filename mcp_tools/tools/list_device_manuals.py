@@ -22,14 +22,17 @@ def _addr(d: dict) -> str:
 
 
 def list_device_manuals(session: str = "") -> str:
-    """列出设备建档情况：当前会话里哪些设备已有手册、哪些只有历史、哪些还没建。
+    """列出设备建档情况：指定会话里哪些设备已有手册、哪些只有历史、哪些还没建。
 
     首次处理某台设备前先调它，决定是「读已有手册」还是「先建档」。
-    注意：只看**当前对话**的技能；其他对话的设备记忆相互隔离，不在这里出现。
+    注意：只看 `session` 对应的会话；其他对话的设备记忆相互隔离，不在这里出现。
     """
     from core import device_manual, device_registry, session_skills
+    from mcp_tools.tools import _bootstrap
     from mcp_tools.tools._manual_common import where
 
+    if err := _bootstrap.require_session(session, "列出设备建档情况"):
+        return err
     try:
         devices = device_registry.identities(session)
         has = {m["name"]: m for m in device_manual.list_manuals(session)}
@@ -54,7 +57,7 @@ def list_device_manuals(session: str = "") -> str:
         else:
             missing.append(f"{name}（{addr}）" if addr else name)
 
-    # 目录文案从显式 session 派生；留空时才回退展示层 current()（CLI 兼容边界）。
+    # session 已由 require_session 强制非空，目录文案直接取自同一份显式身份。
     sid = device_manual._resolve_session(session)
     out = [f"设备共 {len(devices)} 台，本会话已建档 {len(has)} 台"
            f"（{where(session)}，目录 session/{sid}/skill/）："]

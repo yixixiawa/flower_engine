@@ -24,7 +24,7 @@
 | S1 | A/B 并发（拓扑/RAG/手册/报告/日志） | `tests/test_isolation_acceptance_matrix.py::test_s1_ab_concurrent_topology_rag_manual_report`；`tests/test_identity_boundary.py::test_ab_concurrent_requests_do_not_cross_talk` | ✅ |
 | S2 | GUI 切换（A 请求运行中切 B） | `tests/test_gui_identity_boundary.py::test_gui_switch_during_running_request_keeps_frozen_identity`；`tests/test_gui_topology_isolation.py::test_worker_auto_vision_writes_frozen_session_even_after_pointer_switch` | ✅ |
 | S3 | 展示指针污染（切 C / 环境变量 D） | `tests/test_global_state_boundaries.py::test_display_pointer_does_not_affect_frozen_request_identity`；`tests/test_identity_boundary.py::test_ab_interleaved_real_paths_with_polluted_display_pointer` | ✅ |
-| S4 | MCP 缺身份（删除 session 调会话型工具） | `tests/test_topology_snapshot_isolation.py::test_capture_topology_missing_session_refuses_before_side_effects`、`::test_topology_analysis_mcp_tools_reject_missing_session`；真实 9 服务端探测（见 §4.3） | ✅（拓扑类）／⚠️ 见问题清单 P1-01 |
+| S4 | MCP 缺身份（删除 session 调会话型工具） | `tests/test_topology_snapshot_isolation.py::test_capture_topology_missing_session_refuses_before_side_effects`、`::test_topology_analysis_mcp_tools_reject_missing_session`；`tests/test_mcp_session_gate.py`（26 个会话工具全覆盖）；真实服务端探测（见 §4.3） | ✅（P1-01/P1-02 修复后全类覆盖） |
 | S5 | MCP 伪造身份（上下文 A、参数 B） | `tests/test_identity_boundary.py::test_mcp_client_overrides_forged_session_even_when_trusted_empty`；真实 MCP 伪造覆盖探测 | ✅ |
 | S6 | A 无快照（全局有旧快照） | `tests/test_topology_snapshot_isolation.py::test_repository_cli_ports_and_session_no_fallback`、`::test_agent_without_session_snapshot_ignores_global` | ✅ |
 | S7 | CLI 兼容（显式 CLI 全局入口） | `tests/test_topology_snapshot_isolation.py::test_auto_topology_session_paths_isolated_and_cli_global_explicit`、`::test_topology_flood_cli_from_snapshot_reads_global`；`tests/test_identity_boundary.py::test_cli_compat_paths_remain_explicit` | ✅ |
@@ -39,8 +39,8 @@
 |---|---|---|---|
 | 1 | 所有模块级可变对象有作用域/所有者/生命周期/并发保护/共享理由 | ✅ | `docs/audit/global_state_inventory_current.md` §4/§6；Phase 4 注释 |
 | 2 | GUI/Workflow 请求均从入口获得冻结身份 | ✅ | `gui/worker.py:485-521`、`core/workflow_engine.py`、`tests/test_gui_identity_boundary.py` |
-| 3 | 业务请求路径不再通过 `current()` 推导 session | ✅（专项覆盖范围内） | `core/agent.py`、`core/conversation_service.py`、`core/rag.py`；⚠️ MCP 手册/报告工具仍留空回退，见 P1-01 |
-| 4 | MCP 缺失身份时拒绝，不静默回退 | ✅（拓扑类）／⚠️（手册/报告类） | 9 个拓扑工具已封闭；其余见 P1-01 |
+| 3 | 业务请求路径不再通过 `current()` 推导 session | ✅ | `core/agent.py`、`core/conversation_service.py`、`core/rag.py`；MCP 工具执行路径已由 `require_session` 封闭（P1-01 修复） |
+| 4 | MCP 缺失身份时拒绝，不静默回退 | ✅ | 26 个会话类 MCP 工具前置 `require_session`；`tests/test_mcp_session_gate.py` |
 | 5 | A/B 并发与 GUI 切换测试通过 | ✅ | 定向 70 项全绿 |
 | 6 | A 无快照时不会读取全局旧快照 | ✅ | `tests/test_topology_snapshot_isolation.py` |
 | 7 | 会话级文件读写按 session 隔离 | ✅ | `core/auto_topology.py`、`core/topology_flood.py`、`core/topology_repository.py` |
@@ -81,9 +81,9 @@
 | `.venv/Scripts/python.exe launcher.py --cli --help` | 0 | CLI 参数解析正常 |
 | `.venv/Scripts/python.exe tools/kb_consistency.py --json` | 0 | 57 个实验，`mismatched=0` |
 
-## 5. 仍存在的问题（不属本专项已授权范围）
+## 5. 实测问题与后续处置
 
-Phase 5 实测发现的问题已独立列项至 `MD/reports/functional_issues_checklist.md`，其中 P1-01（MCP 手册/报告工具空身份回退 `.current` 并写盘）与 P1-02（`run_patrol_workflow` 空身份落 `default`）与 FixPlan §8 严格口径相关，按 FixPlan §7.9「发现计划外 P0/P1 问题先停等报告」**未擅自扩展修改**，待用户决定是否纳入下一阶段整改。
+Phase 5 实测发现的问题已独立列项至 `MD/reports/functional_issues_checklist.md`。其中 P1-01（MCP 手册/报告工具空身份回退 `.current` 并写盘）与 P1-02（`run_patrol_workflow` 空身份落 `default`）按 FixPlan §7.9 首轮先停等报告；用户已授权纳入下一阶段并**完成修复与复测**，详见 `MD/reports/functional_issues_checklist.md` §4。其余 P2/P3 项仍按原状态保留。
 
 ## 6. 结论
 

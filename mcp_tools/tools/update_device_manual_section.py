@@ -26,8 +26,11 @@ def update_device_manual_section(device: str, section: str, text: str,
         title: 可选小标题，如「链路聚合 Eth-Trunk 1」（会写成 `## 标题（日期）`）
     """
     from core import device_manual
+    from mcp_tools.tools import _bootstrap
     from mcp_tools.tools._manual_common import resolve, truncate_manual, where
 
+    if err := _bootstrap.require_session(session, "更新设备手册小节"):
+        return err
     # 写操作必须落到 canonical 名：用别名写会新建第二个目录，之后两份记录各查一半。
     # 解析不到时拒绝而不是「就地新建」——否则一个拼写错误就会永久留下一台假设备。
     r, err = resolve(device, session)
@@ -44,5 +47,5 @@ def update_device_manual_section(device: str, section: str, text: str,
     except OSError as e:
         return f"写入失败（文件错误）：{e}"
     note = f"（按「{device}」写成设备 {name}）\n" if r.get("matched") not in ("name", "key") else ""
-    return (f"{note}已写入 {name} 手册的「{section}」小节（{where()}）。\n"
+    return (f"{note}已写入 {name} 手册的「{section}」小节（{where(session)}）。\n"
             f"———— 更新后的手册 ————\n{truncate_manual(whole)}")

@@ -13,6 +13,8 @@ import json
 
 import pytest
 
+from core import session_skills as ss
+
 
 class _FakeSession:
     """记录 exec_command 调用；可指定第几条抛异常。"""
@@ -78,7 +80,7 @@ def test_compound_command_archived_per_part(_capture):
     from mcp_tools.tools.exec_telnet_command import exec_telnet_command
 
     out = exec_telnet_command("display version; display clock",
-                              host="10.0.0.51", port=2001)
+                              host="10.0.0.51", port=2001, session=ss.current())
     assert "OK:display version" in out and "OK:display clock" in out
     rows = [r for r in _history_rows() if r["transport"] == "telnet"]
     assert {r["command"] for r in rows} == {"display version", "display clock"}
@@ -94,7 +96,7 @@ def test_compound_midway_failure_marks_rest_unexecuted(_capture):
 
     _capture["sess"] = _FakeSession(fail_at=2)
     out = exec_telnet_command("display version; display clock; display vlan",
-                              host="10.0.0.52", port=2001)
+                              host="10.0.0.52", port=2001, session=ss.current())
     rows = {r["command"]: r for r in _history_rows() if r["transport"] == "telnet"}
     assert rows["display version"]["executed"] is True
     assert rows["display clock"]["executed"] is False          # 下发时链路断了
@@ -111,7 +113,8 @@ def test_connection_failure_records_whole_command_as_not_executed(_capture, monk
         raise OSError("refused")
 
     monkeypatch.setattr(device_conn, "open_telnet", boom)
-    out = exec_telnet_command("display version", host="10.0.0.53", port=2001)
+    out = exec_telnet_command("display version", host="10.0.0.53", port=2001,
+                              session=ss.current())
     assert "Telnet 执行失败" in out
     rows = [r for r in _history_rows() if r["transport"] == "telnet"]
     assert rows and rows[-1]["executed"] is False
@@ -130,7 +133,7 @@ def test_archive_failure_is_distinguishable(_capture, monkeypatch, tmp_path):
 
     monkeypatch.setattr(device_manual, "append_history", boom)
     out = exec_telnet_command("display version; display clock",
-                              host="10.0.0.54", port=2001)
+                              host="10.0.0.54", port=2001, session=ss.current())
     # 命令结论不受影响
     assert "OK:display version" in out
     # 但不伪装成完整成功：明示归档失败 + 告警行可追溯
@@ -146,21 +149,22 @@ def test_serial_com_port_history_archived(_capture):
     from mcp_tools.tools.exec_command import exec_command
 
     assert device_registry.resolve_name("serial", serial_port="COM3") == "COM3-serial"
-    exec_command("display version", port="COM3")
+    exec_command("display version", port="COM3", session=ss.current())
     rows = _history_rows()
     assert rows and rows[-1]["device"] == "COM3-serial"
     assert rows[-1]["executed"] is True
     # 查询端也要闭环：用户说「COM3」能读到 COM3-serial 目录下的历史
     from mcp_tools.tools.recent_device_history import recent_device_history
 
-    out = recent_device_history("COM3", 5)
+    out = recent_device_history("COM3", 5, session=ss.current())
     assert "display version" in out and "COM3-serial" in out
 
 
 def test_serial_compound_archived_per_part(_capture):
     from mcp_tools.tools.exec_command import exec_command
 
-    out = exec_command("display version; display clock", port="COM3")
+    out = exec_command("display version; display clock", port="COM3",
+                       session=ss.current())
     assert "OK:display version" in out and "OK:display clock" in out
     rows = [r for r in _history_rows() if r["transport"] == "serial"]
     assert {r["command"] for r in rows} == {"display version", "display clock"}
@@ -174,7 +178,7 @@ def test_plan_mode_hard_blocks_config_command(_capture):
     from mcp_tools.tools.exec_telnet_command import exec_telnet_command
 
     out = exec_telnet_command("vlan 10", host="10.0.0.51", port=2001,
-                              session_mode="plan")
+                              session=ss.current(), session_mode="plan")
     assert "plan 模式硬拦截" in out
     assert _capture["opened"] == 0, "硬闸必须在连接设备之前生效"
     assert _capture["audits"] and _capture["audits"][0]["extra"] == "plan_mode_blocked"
@@ -187,7 +191,8 @@ def test_plan_mode_token_cannot_override(_capture):
     from mcp_tools.tools.exec_telnet_command import exec_telnet_command
 
     out = exec_telnet_command("sysname SW1", host="10.0.0.51", port=2001,
-                              confirmation_token="fake-token", session_mode="plan")
+                              confirmation_token="fake-token", session=ss.current(),
+                              session_mode="plan")
     assert "plan 模式硬拦截" in out
     assert _capture["opened"] == 0
 
@@ -197,7 +202,7 @@ def test_plan_mode_allows_readonly_commands(_capture):
     from mcp_tools.tools.exec_telnet_command import exec_telnet_command
 
     out = exec_telnet_command("display version", host="10.0.0.51", port=2001,
-                              session_mode="plan")
+                              session=ss.current(), session_mode="plan")
     assert "已执行" in out
     assert _capture["opened"] == 1
 
@@ -206,7 +211,8 @@ def test_serial_plan_mode_hard_blocks(_capture):
     """串口通道与 Telnet 同构：plan 模式下 block 级命令（undo 前缀）硬拒。"""
     from mcp_tools.tools.exec_command import exec_command
 
-    out = exec_command("undo stp enable", port="COM3", session_mode="plan")
+    out = exec_command("undo stp enable", port="COM3", session=ss.current(),
+                       session_mode="plan")
     assert "plan 模式硬拦截" in out
     assert _capture["opened"] == 0
 
@@ -215,7 +221,8 @@ def test_no_session_mode_behaves_as_before(_capture):
     """session_mode 缺省（agent 模式）行为不变：配置命令走正常确认流程。"""
     from mcp_tools.tools.exec_telnet_command import exec_telnet_command
 
-    out = exec_telnet_command("vlan 10", host="10.0.0.51", port=2001)
+    out = exec_telnet_command("vlan 10", host="10.0.0.51", port=2001,
+                              session=ss.current())
     assert "plan 模式硬拦截" not in out
 
 
@@ -224,7 +231,7 @@ def test_pipe_filter_reaches_device(_capture):
     from mcp_tools.tools.exec_telnet_command import exec_telnet_command
 
     out = exec_telnet_command("display version | include VRP",
-                              host="10.0.0.51", port=2001)
+                              host="10.0.0.51", port=2001, session=ss.current())
     assert "已执行" in out
     assert _capture["sess"].calls == ["display version | include VRP"]
 
@@ -234,6 +241,6 @@ def test_pipe_filter_reaches_device(_capture):
     from mcp_tools.tools.exec_telnet_command import exec_telnet_command
 
     out = exec_telnet_command("display version | include VRP",
-                              host="10.0.0.51", port=2001)
+                              host="10.0.0.51", port=2001, session=ss.current())
     assert "已执行" in out
     assert _capture["sess"].calls == ["display version | include VRP"]

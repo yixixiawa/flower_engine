@@ -333,7 +333,7 @@ def test_manual_server_list_session_skills():
     dm.append_history("SW1", "display version", "ok", executed=True)
     use("对话B")
     dm.ensure_manual("R1", model="AR2220")     # B 也要有内容才会被列出
-    out = ms.list_session_skills()
+    out = ms.list_session_skills(session="对话B")
     assert "对话A" in out and "对话B" in out
     assert "SW1（手册" in out and "R1（手册" in out and "← 当前对话" in out
 
@@ -347,7 +347,7 @@ def test_manual_server_read_with_explicit_session():
     out = ms.read_device_manual("SW1", session="对话A")
     assert "A 对话的配置" in out
     # 不带 session 时只看到当前对话（读不到 A 的内容）
-    assert "还没有手册" in ms.read_device_manual("SW1")
+    assert "会话「对话B」里没有设备「SW1」的手册" in ms.read_device_manual("SW1", session="对话B")
     # 不存在的会话要给出可读提示，而不是崩
     assert "没有设备" in ms.read_device_manual("SW1", session="不存在的对话")
 
@@ -359,13 +359,13 @@ def test_manual_server_history_with_explicit_session():
     use("对话B")
     out = ms.recent_device_history("R1", session="对话A")
     assert "display version" in out and "非当前会话" in out
-    assert "暂无命令历史" in ms.recent_device_history("R1")
+    assert "暂无命令历史" in ms.recent_device_history("R1", session="对话B")
 
 
 def test_manual_server_list_mentions_isolation():
     from mcp_tools import manual_server as ms
     use("对话A")
-    out = ms.list_device_manuals()
+    out = ms.list_device_manuals(session="对话A")
     assert "当前会话" in out and "session/" in out
 
 

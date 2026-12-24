@@ -68,7 +68,10 @@ def exec_command(command: str, port: str, baudrate: int = DEFAULT_BAUDRATE,
     """
     from core import device_conn
     from core.command_guard import LEVEL_CN, audit, check, classify
+    from mcp_tools.tools import _bootstrap
 
+    if err := _bootstrap.require_session(session, "通过串口执行命令"):
+        return err
     command = (command or "").strip()
     if not command:
         return "command 不能为空"
