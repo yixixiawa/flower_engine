@@ -414,6 +414,11 @@ def _builtin() -> dict[str, Provider]:
 
 # ---------------------------------------------------------------- 注册表
 
+#: 进程级模型注册表与当前模型名（全局状态分级：进程级配置缓存，非会话数据）。
+#: 作用域=本进程；所有者=providers；生命周期=首次 get_providers() 时构建，
+#: set_active() 改 _active；并发保护=模块加载期一次性构建 + 进程内单值覆盖；
+#: 共享理由=模型提供方与密钥是用户级配置，所有会话共享同一路由表，
+#: Provider 对象不可持有 session_id / 会话上下文（请求级参数经调用栈显式传递）。
 _providers: dict[str, Provider] | None = None
 _active: str | None = None
 

@@ -25,6 +25,10 @@ from core.providers import Provider, fallback_chain, fallback_enabled, get_provi
 
 THINK_TAGS = ("<think>", "</think>")
 
+#: 进程级能力探测缓存（全局状态分级：进程级基础设施缓存，非会话数据）。
+#: 作用域=本进程；所有者=llm_client；生命周期=进程启动到退出；
+#: 并发保护=GIL 下的 dict/set 原子读写；共享理由=只按 provider 名缓存端点与参数能力，
+#: 键与值都不含 session_id、request_id 或会话内容，避免跨会话串味。
 # 各提供方实际可用的请求地址（首次成功后缓存，避免每次都先撞 404）
 _resolved_url: dict[str, str] = {}
 # 记录哪些提供方不接受 stream_options.include_usage / temperature（400 回退后记住）
@@ -52,6 +56,10 @@ class ProviderError(RuntimeError):
         self.kind = kind
 
 
+#: 进程级统计钩子（全局状态分级：进程级基础设施，非会话数据）。
+#: 作用域=本进程；所有者=GUI；生命周期=GUI 运行期注册/清除；
+#: 并发保护=GUI 主线程单写；共享理由=回调只接收当次 ChatResult，
+#: 事件本身带 request scope（见 core/event_identity.py），不记录当前会话指针。
 # 统计钩子：GUI 用它在每次生成结束后拿到 token 统计，而不用解析 stdout
 _stats_hook: "Callable[[ChatResult], None] | None" = None
 

@@ -26,6 +26,11 @@ from core import screen_capture
 from core.paths import BASE_DIR
 from core.session_skills import SessionError, safe_name
 
+#: 只读路径常量：显式 CLI 全局快照（全局状态分级：CLI-only，非业务请求路径）。
+#: 作用域=进程级常量；所有者=auto_topology；生命周期=进程启动到退出；
+#: 并发保护=只读无需锁；共享理由=兼容历史 CLI 巡检与迁移入口。
+#: 业务请求一律走 session_snapshot_paths(sid)/load_snapshot(sid)，
+#: CLI 全局读写必须显式调用 cli_* API，禁止借空 session 隐式回退到这两个常量。
 SNAPSHOT_JSON = BASE_DIR / "data" / "topology_snapshot.json"
 SNAPSHOT_MD = BASE_DIR / "data" / "topology_snapshot.md"
 

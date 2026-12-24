@@ -63,6 +63,10 @@ class BatchedOllamaEmbeddingFunction(OllamaEmbeddingFunction):
         return out
 
 
+#: 进程级基础设施单例（全局状态分级：惰性客户端，非会话数据）。
+#: 作用域=本进程；所有者=ollama_interface；生命周期=首次检索到进程退出；
+#: 并发保护=惰性初始化（CPython GIL）；共享理由=Embedding 函数无会话状态，
+#: 只负责把文本向量化，会话归属由调用方 rag.load_chunks(session=...) 显式决定。
 _embedding_fn = None
 
 
@@ -86,6 +90,10 @@ def get_embedding_function():
     return _embedding_fn
 
 
+#: 进程级 Chroma 持久化客户端单例（全局状态分级：基础设施，非会话数据）。
+#: 作用域=本进程；所有者=ollama_interface；生命周期=首次检索到进程退出；
+#: 并发保护=惰性初始化；共享理由=Chroma 集合按知识类别划分，概念/实验规则与会话无关，
+#: 会话专属设备手册/历史不进向量库（见项目知识库三轨约定）。
 _client = None
 
 

@@ -35,6 +35,8 @@ SCHEMA_VERSION = 1
 ROOT = BASE_DIR / "data" / "config_snapshots"
 DEFAULT_RETENTION = 30
 
+#: 进程级锁（全局状态分级：锁，仅保护进程内快照计数/清理；跨进程由 file_lock 负责）。
+#: 作用域=本进程；所有者=config_snapshot；生命周期=进程启动到退出；无需会话维度。
 _LOCK = threading.RLock()
 _SLUG_RE = re.compile(r"[^\w\-\u4e00-\u9fff.]")
 

@@ -53,6 +53,8 @@ _TOKEN_RE = re.compile(r"^[0-9a-f]{32,64}$")
 _MACHINE_APPROVERS = {"agent", "model", "llm", "assistant", "bot", "ai", "system",
                       "auto", "workflow"}
 
+#: 进程级锁（全局状态分级：锁，仅保护进程内审批 token 内存态；跨进程由 file_lock 负责）。
+#: 作用域=本进程；所有者=workflow_approval；生命周期=进程启动到退出；无需会话维度。
 _LOCK = threading.RLock()
 
 

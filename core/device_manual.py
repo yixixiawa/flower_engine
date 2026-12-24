@@ -48,6 +48,8 @@ HISTORY_MAX_BYTES = 4 * 1024 * 1024
 RESULT_MAX_CHARS = 4000           # 单条历史里回显截断长度
 
 SECTIONS = ("设备信息", "拓扑关系", "常用配置", "注意事项")
+#: 进程级写锁（全局状态分级：锁，仅保护本进程内同一手册文件的写互斥；
+#: 跨进程仍依赖 file_lock）。锁本身不携带会话身份，会话隔离由调用方显式传 sid 保证。
 _FILE_LOCK = threading.Lock()
 
 #: Wiki 生成时让模型输出的两个一级小节（生成后逐节 replace 进手册）

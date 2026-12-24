@@ -37,9 +37,15 @@ from core.paths import BASE_DIR
 from core.file_lock import file_lock
 from core.workspace_store import DEFAULT_ID, WorkspaceStore
 
+#: 工作区级设备台账路径（全局状态分级：workspace 维度，不按 session 拆分）。
+#: 作用域=跨进程共享文件；所有者=device_registry；生命周期=持久化；
+#: 并发保护=进程内 _LOCK + 跨进程 file_lock；
+#: 共享理由=同一工作区下多会话共享一套物理设备清单，key 前缀为 <workspace_id>::<legacy key>，
+#: 由 workspace_store 负责会话→工作区映射，禁止在台账里塞 session_id。
 INVENTORY_PATH = BASE_DIR / "data" / "device_inventory.json"
 ACCESS_PATH = BASE_DIR / "data" / "device_access.json"
 
+#: 仅保护进程内设备台账读写；跨进程互斥由 core.file_lock.file_lock 提供。
 _LOCK = threading.Lock()
 PROBE_TIMEOUT = 2.0        # 单设备 TCP 探测超时（秒）
 PROBE_WORKERS = 16         # 并发探测线程数

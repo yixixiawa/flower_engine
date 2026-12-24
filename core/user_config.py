@@ -31,6 +31,10 @@ DIR_NAME = ".networkclaw"
 FILE_NAME = "networkclaw.json"
 SCHEMA_VERSION = 2
 
+#: 进程级配置缓存（全局状态分级：进程级配置缓存，非会话数据）。
+#: 作用域=本进程；所有者=user_config；生命周期=首次读取后常驻，refresh() 主动失效；
+#: 并发保护=_LOCK（仅进程内，跨进程以配置文件为准）；共享理由=用户级模型配置与会话无关，
+#: 内容只含 version / active_model / 密钥等用户偏好，绝不缓存 session_id 或会话结果。
 _LOCK = Lock()
 _cache: dict | None = None
 
