@@ -209,8 +209,9 @@
 ## 8. 授权状态
 
 - [x] 已生成执行规划文档（本文件），未改任何业务代码。
-- [ ] Phase 0 基线复核：待用户确认。
-- [ ] Phase 1 CI 解释器修复：待用户批准（推送另需授权）。
-- [ ] Phase 2 RequestContext 注册所有权：待用户批准。
-- [ ] Phase 3 MCP 动态门禁覆盖：待用户批准。
-- [ ] Phase 4 最终验收与报告：待前序阶段完成后批准。
+- [x] Phase 0 基线复核：2026-12-24 完成（证据见 §1）。
+- [x] Phase 1 CI 解释器修复：`d9a16fb`（本地验证通过；**推送待授权**，远端 Actions run 待核对）。
+- [x] Phase 2 RequestContext 注册所有权：`37f979e`（全量回归通过）。
+- [x] Phase 3 MCP 动态门禁覆盖：`c00f602`（26/26，全量 1043 passed / 1 skipped）。
+- [x] Phase 4 最终验收与报告：`MD/reports/fixplan7_acceptance.md`（远端 CI 项标「待核对」，未写成通过）。
+- [ ] 发布（`git push`）：待用户明确授权后执行，并在 acceptance 报告补 Actions run ID/状态。

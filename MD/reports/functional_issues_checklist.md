@@ -19,6 +19,9 @@
 | P2-04 | P2 | 性能 | 9 个 MCP 服务端串行启动，GUI 从打开到「就绪」约 8 秒 | 已修复 |
 | P3-01 | P3 | 错误文案 | 拓扑分析工具缺身份且缺业务必填参数时，pydantic 校验先于 `require_session` | 已修复 |
 | P3-02 | P3 | 数据一致性 | `data/device_inventory.json` 的 `devices` 为空，GUI/手册工具显示的 25 台来自 `device_access.json` 访问历史 | 已修复（口径拆分 + 显式迁移/归档 CLI） |
+| P1-03 | P1 | CI | `sudo unshare` 子 Shell 裸 `python` 落到系统解释器，pytest 未启动（隔离验证步骤同根因） | 已修复（`d9a16fb`；本地验证通过，远端 CI 待推送后核对） |
+| P2-05 | P2 | 生命周期 | `RequestContext` 重复活跃 request_id 复用 Event，迟到 release 可能误删新注册 | 已修复（`37f979e`） |
+| P2-06 | P2 | 测试覆盖 | 26 个会话型 MCP 工具仅 12 个有动态空身份零副作用测试 | 已修复（`c00f602`，26/26） |
 
 ## 2. 逐项详情
 
@@ -227,7 +230,7 @@
 
 ### P1-03：CI 网络隔离子 Shell 使用了错误的 Python 解释器
 
-- **状态**：待修复；本次 CI 运行失败。
+- **状态**：已修复（`d9a16fb`）；本地 YAML/shell/参数传递验证通过，远端 Actions 待推送后核对（未授权推送前不写成 CI 已通过）；原 CI 运行失败。
 - **证据**：GitHub Actions Run `51579666517` 的离线测试步骤执行：
   ```bash
   sudo unshare -n -- sh -c '
@@ -243,7 +246,7 @@
 
 ### P2-05：RequestContext 未拒绝重复活跃 request_id
 
-- **状态**：代码风险已确认，待修复。
+- **状态**：已修复（`37f979e`）。
 - **位置**：`core/request_context.py::RequestContext.create()`、`release()`、`_CANCEL_EVENTS`。
 - **证据**：当前注册使用 `_CANCEL_EVENTS.setdefault(rid, threading.Event())`。显式传入相同 request_id 的第二个活跃请求会复用同一个 Event；两个不同 session 的请求因此可能共享取消状态。任一请求释放时还可能移除另一个请求仍在使用的注册项。
 - **影响**：取消 A 可能连带取消 B；A 的终态释放可能使 B 的取消查询失效。自动 UUID 路径不容易触发，但接口允许调用方传入 request_id，不能依赖调用者永远不重复。
@@ -252,7 +255,7 @@
 
 ### P2-06：MCP 会话门禁动态零副作用覆盖不完整
 
-- **状态**：测试覆盖缺口；不是已确认的线上绕过漏洞。
+- **状态**：已修复（`c00f602`）；测试覆盖缺口，不是已确认的线上绕过漏洞；动态覆盖 26/26。
 - **位置**：`tests/test_mcp_session_gate.py`。
 - **证据**：
   - `test_all_session_tools_declare_session_and_gate` 对至少 26 个工具执行 AST 静态检查；
@@ -267,3 +270,53 @@
 - `actions/checkout@v6` 与 `actions/setup-python@v6` 是 GitHub Actions 自身的 JavaScript Action 版本，不等于项目已安装或使用 Node.js 26.15.1。
 - 因此当前没有可供升级到 Node.js 26.15.1 的项目框架，也没有依据新增 Node 安装步骤。若未来引入 Node 项目，应再按其框架、依赖引擎范围和构建工具版本单独评估。
 - 本次不把 Node 20 弃用警告误记为上述 CI 失败的根因。
+
+---
+
+## 7. FixPlan 7 整改与复测记录（§6 三项）
+
+> 授权：用户「开始执行吧」（执行规划 `MD/shchedule/fixplan7_execution_plan.md`；推送需另行授权）。
+> 完整验收见 `MD/reports/fixplan7_acceptance.md`。
+
+### 7.1 P1-03 CI 隔离子 Shell 解释器（已修复，远端待核对）
+
+- **改动（`d9a16fb`，仅 `.github/workflows/ci.yml`）**：进入 `sudo unshare` 前
+  `PYTHON_BIN="$(command -v python)"`；隔离验证步骤改为
+  `sudo unshare -n -- "$PYTHON_BIN" tools/verify_offline_env.py`（清单原只列 pytest 步骤，
+  审计发现此步骤同样裸 `python`，一并修复）；离线测试步骤改为
+  `sudo unshare -n -- sh -c '... exec "$1" -m pytest -m offline -v' sh "$PYTHON_BIN"`，
+  并打印 host/guest 的 `sys.executable` 与 `--version`。保留 `unshare -n`、回环启用、
+  `-m offline` 与退出码传递，不吞异常。
+- **本地验证**：`yaml.safe_load` 通过（9 steps）；两步 `run` 脚本 `sh -n` 均通过；
+  去掉 sudo/unshare 后本地执行脚本得到 `host exec` = `guest exec` = `.venv` Python
+  3.14.11、`pytest 9.1.1`、EXIT=0；`env -i PATH=/usr/bin:/bin sh -c 'command -v python'`
+  无输出，复现 sudo 精简 PATH 后裸 `python` 解析不到 pytest 的机理。
+- **未闭环**：GitHub Actions 实跑（run ID 待推送后补）；不将本地静态验证写成 CI 通过。
+
+### 7.2 P2-05 RequestContext 重复 ID 与注册所有权（已修复，`37f979e`）
+
+- `_CANCEL_EVENTS` 值改为 `_Registration(token, event)`；`create()` 在 `_REGISTRY_LOCK`
+  内原子查重 + 注册，重复活跃 ID 抛 `RequestIdConflictError(SessionError)`；
+  `RequestContext` 增冻结字段 `_reg_token`（`repr=False, compare=False`，`replace()` 保留）；
+  `release()`/`cancelled()` 用 token 身份校验，旧 context 迟到/重复 release 不影响同 ID
+  新注册，旧 context `cancelled()` 不读新注册状态；`cancel_request(rid)` 语义不变
+  （未知/已释放 no-op，不建孤儿；按 rid 作用于当前活跃登记，无代次 token，已写注释）。
+- **新增测试 6 项**：活跃重复拒绝（含 `SessionError` 继承断言）、释放后复用拿到新 Event、
+  迟到 release 不删新注册、旧 context cancelled 不串新注册、直接构造的 context 无所有权、
+  8 线程并发同 ID 仅 1 个成功。
+- 生产调用方未改；`test_workflow_*` / `test_cancel_registry_lifecycle` / `test_request_context`
+  / `test_gui_identity_boundary` / `test_isolation_acceptance_matrix` 等全部通过。
+
+### 7.3 P2-06 MCP 动态零副作用覆盖（已修复，`c00f602`，26/26）
+
+- `SESSION_GATE_CASES` 12 → 26；新增 `COMMON_FORBIDDEN`（原 11 个目标 + `sessions_overview`
+  + `list_sessions`）；每个工具声明最小合法参数与首个副作用 spy（`module:attr`），
+  spy 目标不存在直接 fail；断言「缺少会话标识」+ `touched == []` 双证据
+  （`capture_topology` 吞异常，故以 `touched` 为准）。
+- 顺带补上原 12 个里**未真正挂 spy** 的三个设备入口：`check_telnet→device_conn.probe_tcp`、
+  `exec_command→device_conn.open_serial`、`exec_telnet_command→device_conn.open_telnet`。
+- 新增 `test_session_tool_catalog_matches_dynamic_cases`：AST 工具集合 == 动态用例集合，
+  替换 `checked >= 26` 阈值；静态 `require_session` 检查保留为辅助。
+- 动态测试未发现真实门禁缺口，未改任何 MCP 工具业务代码；例外项 0。
+- **结果**：`tests/test_mcp_session_gate.py` 32 passed；全量 **1043 passed, 1 skipped**
+  （52.86s，EXIT=0；基线 1022 passed + 1 skipped，本轮 +21）。
