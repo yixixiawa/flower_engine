@@ -86,3 +86,27 @@ def test_api_route_strips_local_from_declared_fallback(clean, monkeypatch):
     assert decision.provider.name == "cloud-custom"
     assert "local" not in decision.provider.fallback
     assert decision.allow_fallback is False
+
+
+def test_stream_chat_binds_timeout_and_flags_in_order(clean, monkeypatch):
+    """回归：_stream_once 的 timeout / show_thinking / show_answer 不得错位。
+
+    历史缺陷：调用方按 (timeout, show_thinking, show_answer) 顺序传位置参数，
+    而定义是 (show_thinking, show_answer, timeout)，导致 timeout 收到布尔值，
+    requests 抛 ValueError: Timeout cannot be a boolean value，真实对话必挂。
+    """
+    seen: dict = {}
+
+    def fake_stream_once(messages, prov, tools, temperature, show_thinking,
+                         show_answer, timeout, on_think, on_answer, state,
+                         **kwargs):
+        seen.update(show_thinking=show_thinking, show_answer=show_answer,
+                    timeout=timeout)
+        raise llm.ProviderError("stub stop", kind=FailureKind.UNAVAILABLE)
+
+    monkeypatch.setattr(llm, "_stream_once", fake_stream_once)
+    with pytest.raises(llm.ProviderError):
+        llm.stream_chat([{"role": "user", "content": "hi"}], provider="local",
+                        timeout=42, show_thinking=False, show_answer=False)
+
+    assert seen == {"show_thinking": False, "show_answer": False, "timeout": 42}

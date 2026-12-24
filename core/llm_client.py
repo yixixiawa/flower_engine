@@ -559,8 +559,11 @@ def stream_chat(messages: list[dict], tools: list[dict] | None = None,
                     "可在设置里填写，或写进用户配置 / 环境变量", auth=True)
             actual = _provider_with_key(cand, slot)
             result = _stream_once(messages, actual, tools, temperature,
-                                  timeout or cand.timeout, show_thinking, show_answer,
-                                  on_think, on_answer, state,
+                                  show_thinking=show_thinking,
+                                  show_answer=show_answer,
+                                  timeout=timeout or cand.timeout,
+                                  on_think=on_think, on_answer=on_answer,
+                                  state=state,
                                   # 换 Key 不算换家：只有提供方真的换了才记 fallback_from
                                   fallback_from=(prov.name
                                                  if idx and cand.name != prov.name else ""),
