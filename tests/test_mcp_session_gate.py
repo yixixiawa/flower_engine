@@ -9,6 +9,9 @@
     「留空＝当前对话 / default / 全局路径」仅限显式 CLI 兼容入口与 UI 展示层；
     MCP 作为独立请求入口，凡带 session 的工具必须由可信侧注入非空身份。
     本文件用「只读/写盘调用计数 + `.current` 污染」双重断言防回归。
+    P2-06：26 个会话型工具全部登记动态空身份用例，并按工具声明首个业务副作用的
+    spy 目标；静态 AST 检查仅作辅助，名单不一致直接报差集（见
+    `test_session_tool_catalog_matches_dynamic_cases`）。
 """
 from __future__ import annotations
 
@@ -20,29 +23,98 @@ import pytest
 
 TOOLS_DIR = Path(__file__).resolve().parent.parent / "mcp_tools" / "tools"
 
-#: 每个用例 = (工具模块名, 调用参数, 禁止被触达的副作用描述)
+#: 公共副作用 spy：空身份时任何会话工具都不得触达这些全局读写入口。
+COMMON_FORBIDDEN = [
+    ("core.data_report", "collect"),
+    ("core.data_report", "export"),
+    ("core.device_manual", "list_manuals"),
+    ("core.device_manual", "read_manual"),
+    ("core.device_manual", "tail_history_merged"),
+    ("core.device_manual", "ensure_manual"),
+    ("core.device_manual", "update_section"),
+    ("core.device_manual", "sessions_overview"),
+    ("core.device_registry", "identities"),
+    ("core.rag", "build_index"),
+    ("core.workflow_patrol", "run_patrol"),
+    ("core.session_skills", "current"),
+    ("core.session_skills", "list_sessions"),
+]
+
+#: 每个用例 = (工具模块名, 最小合法位置参数, 该工具首个业务副作用 spy "module:attr")
+#: P2-06：26 个会话型工具全部登记动态空身份用例。参数用「最小合法值」而非 ()，
+#: 门禁若缺失，调用会真正命中副作用而不是先抛 TypeError；forbid 记录触达列表，
+#: 即便工具用 `except Exception` 把异常吞成文案（如 capture_topology），
+#: `touched == []` 仍能判定漏门禁。
 SESSION_GATE_CASES = [
-    ("workflow_report_overview", (), "data_report.collect"),
-    ("export_workflow_report", (), "data_report.export"),
-    ("list_device_manuals", (), "device_manual.list_manuals"),
-    ("read_device_manual", ("SW1",), "device_manual.read_manual"),
-    ("recent_device_history", ("SW1",), "device_manual.tail_history_merged"),
-    ("search_knowledge", ("S5700",), "rag.build_index"),
-    ("create_device_manual", ("SW1",), "device_manual.ensure_manual"),
-    ("update_device_manual_section", ("SW1", "常用配置", "sysname X"),
-     "device_manual.update_section"),
-    ("run_patrol_workflow", (), "workflow_patrol.run_patrol"),
-    ("check_telnet", ("127.0.0.1", 1), "device_conn.probe_tcp"),
-    ("exec_command", ("display version", "COM3"), "device_conn.open_serial"),
+    ("workflow_report_overview", (), []),
+    ("export_workflow_report", (), []),
+    ("list_device_manuals", (), []),
+    ("read_device_manual", ("SW1",), []),
+    ("recent_device_history", ("SW1",), []),
+    ("search_knowledge", ("S5700",), []),
+    ("create_device_manual", ("SW1",), []),
+    ("update_device_manual_section", ("SW1", "常用配置", "sysname X"), []),
+    ("run_patrol_workflow", (), []),
+    ("check_telnet", ("127.0.0.1", 1), ["core.device_conn:probe_tcp"]),
+    ("exec_command", ("display version", "COM3"),
+     ["core.device_conn:open_serial"]),
     ("exec_telnet_command", ("display version", "127.0.0.1"),
-     "device_conn.open_telnet"),
+     ["core.device_conn:open_telnet"]),
+    ("analyze_device_impact", ("SW1",), ["core.topology_impact:device_impact"]),
+    ("analyze_link_impact", ("SW1", "SW2"), ["core.topology_impact:link_impact"]),
+    ("analyze_redundancy", (), ["core.topology_redundancy:analyze"]),
+    ("capture_topology", (), ["core.auto_topology:auto_inspect"]),
+    ("compare_topology_snapshots", (), ["core.topology_change:compare"]),
+    ("discover_topology", (), ["core.device_registry:workspace_for_session",
+                              "core.device_registry:list_devices",
+                              "core.topology_flood:discover"]),
+    ("find_network_path", ("SW1", "SW2"), ["core.topology_facts:load_facts"]),
+    ("get_topology_snapshot", (), ["core.auto_topology:load_snapshot"]),
+    ("list_report_sessions", (), []),
+    ("list_session_skills", (), []),
+    ("load_discovered_topology", (), ["core.topology_flood:load_snapshot"]),
+    ("topology_mermaid", (), ["core.topology_flood:load_snapshot"]),
+    ("topology_summary", (), ["core.topology_flood:load_snapshot"]),
+    ("validate_topology", (), ["core.topology_validate:validate"]),
 ]
 
 
+def _ast_session_tools() -> list[str]:
+    """AST 列出所有声明 session 参数的会话型 MCP 工具（模块名 = 函数名）。"""
+    names: list[str] = []
+    for fp in sorted(TOOLS_DIR.glob("*.py")):
+        if fp.name.startswith("_"):
+            continue
+        tree = ast.parse(fp.read_text(encoding="utf-8"))
+        fn = next((n for n in tree.body
+                   if isinstance(n, ast.FunctionDef) and n.name == fp.stem), None)
+        if fn is None:
+            continue
+        if "session" in [a.arg for a in fn.args.args]:
+            names.append(fp.stem)
+    return names
+
+
+def test_session_tool_catalog_matches_dynamic_cases():
+    """静态名单与动态用例必须一一对应；工具增减时直接报差集（P2-06）。"""
+    ast_tools = set(_ast_session_tools())
+    dynamic_tools = {c[0] for c in SESSION_GATE_CASES}
+    assert len(SESSION_GATE_CASES) == len(dynamic_tools), \
+        "SESSION_GATE_CASES 存在重复工具"
+    assert ast_tools == dynamic_tools, (
+        "会话型工具名单与动态空身份用例不一致："
+        f"缺动态用例={sorted(ast_tools - dynamic_tools)}；"
+        f"多余/陈旧用例={sorted(dynamic_tools - ast_tools)}"
+    )
+
+
 def test_all_session_tools_declare_session_and_gate():
-    """静态回归：所有会话类 MCP 工具必须声明 session 且前置 require_session。"""
+    """静态辅助回归：所有会话类 MCP 工具必须声明 session 且含 require_session。
+
+    仅作辅助（AST 字符串命中不能证明门禁在副作用之前），行为证明见上面的
+    逐工具动态零副作用用例与名单一致性测试。
+    """
     bad = []
-    checked = 0
     for fp in sorted(TOOLS_DIR.glob("*.py")):
         if fp.name.startswith("_"):
             continue
@@ -54,20 +126,17 @@ def test_all_session_tools_declare_session_and_gate():
         args = [a.arg for a in fn.args.args]
         if "session" not in args:
             continue
-        checked += 1
         if "require_session" not in ast.unparse(fn):
             bad.append(fp.name)
-    assert checked >= 26, f"会话类工具数量异常（{checked}），请核对清单"
     assert not bad, f"以下工具缺少 require_session 门禁：{bad}"
 
 
-@pytest.mark.parametrize("tool_name,args,forbidden", SESSION_GATE_CASES,
+@pytest.mark.parametrize("tool_name,args,extra_forbidden", SESSION_GATE_CASES,
                          ids=[c[0] for c in SESSION_GATE_CASES])
-def test_empty_session_rejects_without_side_effects(tool_name, args, forbidden,
+def test_empty_session_rejects_without_side_effects(tool_name, args,
+                                                    extra_forbidden,
                                                     monkeypatch):
-    """空身份直接拒绝，且不触达任何业务/写盘模块。"""
-    from core import data_report, device_manual, device_registry, rag, session_skills
-    from core import workflow_patrol
+    """空身份直接拒绝，且不触达任何业务/写盘模块（逐工具 spy）。"""
     from mcp_tools.tools import _bootstrap
 
     mod = importlib.import_module(f"mcp_tools.tools.{tool_name}")
@@ -81,16 +150,14 @@ def test_empty_session_rejects_without_side_effects(tool_name, args, forbidden,
             raise AssertionError(f"空 session 不应触达 {label}")
         return _boom
 
-    targets = [
-        (data_report, "collect"), (data_report, "export"),
-        (device_manual, "list_manuals"), (device_manual, "read_manual"),
-        (device_manual, "tail_history_merged"), (device_manual, "ensure_manual"),
-        (device_manual, "update_section"), (device_registry, "identities"),
-        (rag, "build_index"), (workflow_patrol, "run_patrol"),
-        (session_skills, "current"),
+    targets = list(COMMON_FORBIDDEN) + [
+        tuple(t.split(":", 1)) for t in extra_forbidden
     ]
-    for obj, attr in targets:
-        monkeypatch.setattr(obj, attr, forbid(f"{obj.__name__}.{attr}"))
+    for mod_name, attr in targets:
+        obj = importlib.import_module(mod_name)
+        if not hasattr(obj, attr):
+            pytest.fail(f"spy 目标不存在：{mod_name}.{attr}")
+        monkeypatch.setattr(obj, attr, forbid(f"{mod_name}.{attr}"))
 
     out = fn(*args, session="")
     assert "缺少会话标识" in out, f"{tool_name} 未拒绝空身份：{out}"
