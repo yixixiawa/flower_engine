@@ -77,8 +77,14 @@ jobs:
       # 6b 环境级隔离验证：先确认隔离真的生效，再跑测试。
       # 用 IP 而非域名做探测，避免 DNS 不可用被误当成隔离成功。
       # 探测失败 = 隔离生效（脚本退出 0）；探测成功 = 隔离未生效（退出 1，CI 红）。
+      # 说明：sudo 默认 secure_path 会重置 PATH，隔离子 Shell 里裸 `python` 会落到
+      # /usr/bin/python（没有 pytest，见 Run 51579666517）。因此进入 unshare 前先固定
+      # setup-python 解释器的绝对路径，并以位置参数传入隔离子 Shell（$1）。
       - name: 校验环境级网络隔离生效
-        run: sudo unshare -n -- python tools/verify_offline_env.py
+        run: |
+          PYTHON_BIN="$(command -v python)"
+          echo "host interpreter: $PYTHON_BIN ($("$PYTHON_BIN" --version 2>&1))"
+          sudo unshare -n -- "$PYTHON_BIN" tools/verify_offline_env.py
 
       # 纯离线轻量级用例：模型 / 向量库 / 实验包 / Qt 重环境的用例打 integration
       # 标记，被 `-m offline` 排除。标记注册在 pytest.ini，自动打标在 conftest。
@@ -86,10 +92,14 @@ jobs:
       # test_telnet_session 等用 127.0.0.1 起假设备的用例会失败。
       - name: 运行离线测试（环境级隔离）
         run: |
+          PYTHON_BIN="$(command -v python)"
+          "$PYTHON_BIN" -c "import sys; print('host exec:', sys.executable, sys.version)"
           sudo unshare -n -- sh -c '
             ip link set lo up 2>/dev/null || true
-            exec python -m pytest -m offline -v
-          '
+            echo "guest interpreter: $1 ($("$1" --version 2>&1))"
+            "$1" -c "import sys; print(\"guest exec:\", sys.executable, sys.version)"
+            exec "$1" -m pytest -m offline -v
+          ' sh "$PYTHON_BIN"
 
       - name: 命令安全网关自检
         run: python -m core.command_guard
