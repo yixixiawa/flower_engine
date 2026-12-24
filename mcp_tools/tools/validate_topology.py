@@ -20,6 +20,9 @@ def validate_topology(session: str = "") -> str:
     Args:
         session: 会话标识（由客户端可信注入），只校验本会话的快照
     """
+    if err := _bootstrap.require_session(session, "校验拓扑快照"):
+        return err
+
     from core import topology_validate
 
     report = topology_validate.validate(session=str(session or ""))

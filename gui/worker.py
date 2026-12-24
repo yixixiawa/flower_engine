@@ -719,9 +719,21 @@ class AgentWorker(QThread):
         结果以对话气泡呈现，用户始终知道程序看了什么、得出了什么结论。
         """
         from core import auto_topology
+        from core.session_skills import SessionError, safe_name
 
         if find_mmproj() is None:
             self.sig_log.emit("[自动拓扑巡检] 未执行：" + mmproj_hint())
+            return
+        # 全局隔离 Phase 1：巡检快照必须归属某个会话；空身份不得截图/模型/写盘，
+        # 也不得滚到全局 data/topology_snapshot.*。session 由主线程 submit 时冻结。
+        raw_sid = str(session or "").strip()
+        if not raw_sid:
+            self.sig_log.emit("[自动拓扑巡检] 未执行：当前没有打开的会话（缺少会话标识，跳过）")
+            return
+        try:
+            safe_name(raw_sid, "会话标识")
+        except SessionError as e:
+            self.sig_log.emit(f"[自动拓扑巡检] 未执行：{e}")
             return
         self.sig_log.emit(auto_topology.notice(keyword))
         self.sig_state.emit("自动拓扑巡检：截取窗口并识读…")

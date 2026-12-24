@@ -20,6 +20,9 @@ def analyze_redundancy(session: str = "", focus: str = "") -> str:
         session: 会话标识（由客户端可信注入）
         focus: 只看某台设备相关的单点与链路，留空表示全网
     """
+    if err := _bootstrap.require_session(session, "分析拓扑冗余"):
+        return err
+
     from core import topology_redundancy
 
     result = topology_redundancy.analyze(session=str(session or ""),

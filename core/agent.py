@@ -269,17 +269,16 @@ def _flooded_topology_context(max_chars: int = 1200, session: str = "") -> str:
     与 auto_topology（图片识读）的区别：那是"看图猜的"，这是"设备自己报的"，
     可信度更高。两者都注入时，提示词里明确要求模型以实测为准。
 
-    fixplan1 Phase 4：``session`` 必须来自冻结的 RequestContext。旧代码读全局
-    data/topology_discovered.json，A 会话泛洪出的拓扑会被注入 B 会话的请求。
-    这里显式透传 sid，让 Repository 优先读会话自己的快照；无 sid 时回落全局，
-    保持 CLI / 老测试的兼容行为。
+    fixplan1 Phase 4 / 全局隔离 Phase 1：``session`` 必须来自冻结的 RequestContext。
+    旧代码读全局 data/topology_discovered.json，A 会话泛洪出的拓扑会被注入 B
+    会话的请求。这里显式透传 sid，只读会话自己的快照；无 sid 时不注入（CLI
+    兼容读全局走显式 cli_flood_context，不再由空 session 隐式触发）。
     """
-    try:
-        from core.topology_repository import TopologyRepository
-
-        return TopologyRepository().flood_context(session=session, max_chars=max_chars)
-    except Exception:
+    if not str(session or "").strip():
         return ""
+    from core.topology_repository import TopologyRepository
+
+    return TopologyRepository().flood_context(session=session, max_chars=max_chars)
 
 
 def _session_skill_context(max_chars: int = 4000, session: str = "") -> str:
@@ -474,14 +473,12 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
     else:
         system_text = base_prompt
         # 图片巡检得到的拓扑快照（视觉识读结论）
-        # Phase 4：传冻结的 sid，优先读会话自己的快照，避免跨会话串味；
-        # 旧调用（无 session）仍读全局快照，CLI / 老测试行为不变。
-        try:
+        # Phase 4 / 全局隔离 Phase 1：只读本会话自己的快照；无 sid 不注入，
+        # 绝不因为空身份去读全局 data/topology_snapshot.*。
+        if str(sid or "").strip():
             from core.topology_repository import TopologyRepository
 
             system_text += TopologyRepository().vision_context(session=sid)
-        except Exception:
-            pass
         # 实测拓扑（LLDP/MAC 泛洪发现，比图片识读更可信）
         system_text += _flooded_topology_context(session=sid)
         # 本会话已积累的设备技能：显式传冻结的 sid，不读全局指针（Phase 3）

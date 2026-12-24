@@ -75,16 +75,24 @@ def test_save_then_load_same_session(tmp_path, monkeypatch):
     assert back is not None and back.devices == ["10.1.1.1:2001"]
 
 
-def test_no_session_falls_back_to_global(tmp_path, monkeypatch):
-    """无 session 时仍读全局 SNAPSHOT_PATH（CLI / 老测试兼容）。"""
+def test_session_without_snapshot_does_not_fall_back_to_global(tmp_path, monkeypatch):
+    """会话 API 无快照返回 None，空身份拒绝；全局只能经显式 CLI API 读取。"""
+    from core.session_skills import SessionError
+
     global_path = tmp_path / "topology_discovered.json"
     monkeypatch.setattr(tf, "SNAPSHOT_PATH", global_path)
     global_path.write_text(json.dumps({
         "devices": ["10.9.9.9:2099"], "links": [], "levels": {}, "parents": {},
         "roles": {}, "loop_edges": [], "notes": [], "generated": "2026-12-01 00:00:00",
     }, ensure_ascii=False), encoding="utf-8")
-    assert tf.load_snapshot().devices == ["10.9.9.9:2099"]
-    assert tf.load_snapshot(session="sess-without-snapshot").devices == ["10.9.9.9:2099"]
+    # 显式 CLI 全局读取仍工作
+    cli_topo = tf.cli_load_snapshot()
+    assert cli_topo is not None and cli_topo.devices == ["10.9.9.9:2099"]
+    # 会话 API：无快照返回 None，绝不回落全局
+    assert tf.load_snapshot(session="sess-without-snapshot") is None
+    # 会话 API：空身份直接拒绝
+    with pytest.raises(SessionError):
+        tf.load_snapshot()
 
 
 # ---------------------------------------------------------------- agent 注入

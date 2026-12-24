@@ -353,7 +353,8 @@ async def chat_loop(hub: McpHub, mode: str, show_thinking: bool, stream: bool,
                     local.ensure(require_vision=True)
                     kw = rest.strip() or None
                     r = await asyncio.to_thread(
-                        auto_topology.auto_inspect, kw, None, True, show_thinking)
+                        auto_topology.auto_inspect, kw, None, True, show_thinking,
+                        None, None, session)
                     print(auto_topology.render_result(r))
                 except Exception as e:
                     print(f"[失败] {type(e).__name__}: {e}")
@@ -550,7 +551,8 @@ async def main():
                         else:
                             r = auto_topology.auto_inspect(
                                 keyword=args.capture_keyword,
-                                show_thinking=not args.no_thinking)
+                                show_thinking=not args.no_thinking,
+                                session=chat_sid)
                             print(auto_topology.render_result(r))
                     except Exception as e:
                         print(f"[自动拓扑巡检] 失败：{type(e).__name__}: {e}（不影响后续对话）")

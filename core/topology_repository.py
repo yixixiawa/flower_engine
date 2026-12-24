@@ -21,10 +21,21 @@ import datetime
 from pathlib import Path
 
 from core.paths import BASE_DIR
+from core.session_skills import SessionError, safe_name
 
 SNAPSHOT_VERSION = 2          # v1 = 无 _meta 的裸快照；v2 = 带作用域元数据
 META_KEY = "_meta"
 _LEGACY_VERSION = 1
+
+
+def _require_session(session: str, action: str) -> str:
+    """会话 API 的显式身份校验：缺 session 直接拒绝，绝不回落全局快照。"""
+    sid = str(session or "").strip()
+    if not sid:
+        raise SessionError(
+            f"缺少会话标识：{action}必须绑定具体会话；"
+            "CLI 全局访问请使用显式 cli_* 接口")
+    return safe_name(sid, "会话标识")
 
 
 def _now() -> str:
@@ -90,41 +101,57 @@ class TopologyRepository:
         return workspace_for_session(session), str(session or "")
 
     def flood_path(self, session: str = "", workspace_id: str | None = None) -> Path:
-        """泛洪快照路径（会话优先，无 session 回落全局）。workspace 不改变物理路径。"""
+        """会话泛洪快照路径。缺 session 直接拒绝；workspace 不改变物理路径。"""
         from core import topology_flood
 
-        if session:
-            return topology_flood.session_snapshot_path(str(session))
+        sid = _require_session(session, "读取泛洪拓扑路径")
+        return topology_flood.session_snapshot_path(sid)
+
+    def cli_flood_path(self) -> Path:
+        """CLI 显式全局泛洪快照路径（仅 CLI / 迁移入口使用）。"""
+        from core import topology_flood
+
         return topology_flood.SNAPSHOT_PATH
 
     def vision_paths(self, session: str = "", workspace_id: str | None = None) -> tuple[Path, Path]:
-        """视觉巡检快照路径（JSON + Markdown）。"""
+        """会话视觉巡检快照路径（JSON + Markdown）。缺 session 直接拒绝。"""
         from core import auto_topology
 
-        if session:
-            return auto_topology.session_snapshot_paths(str(session))
-        return auto_topology.SNAPSHOT_JSON, auto_topology.SNAPSHOT_MD
+        sid = _require_session(session, "读取视觉巡检快照路径")
+        return auto_topology.session_snapshot_paths(sid)
+
+    def cli_vision_paths(self) -> tuple[Path, Path]:
+        """CLI 显式全局视觉巡检快照路径（仅 CLI / 迁移入口使用）。"""
+        from core import auto_topology
+
+        return auto_topology.cli_snapshot_paths()
 
     # ------------------------------------------------------------ 读
     def load_flood(self, session: str = "", workspace_id: str | None = None):
-        """读泛洪拓扑。委托底层解析，v1/v2 快照都能读（元数据不影响解析）。
-
-        无 session 时不传 ``session=`` 关键字，保持旧调用契约（单测常 monkeypatch
-        ``load_snapshot(path=)``）；有 session 才显式传，确保会话隔离。
-        """
+        """读指定会话的泛洪拓扑；会话无快照返回 None，绝不回落全局。"""
         from core import topology_flood
 
-        sid = str(session or "")
-        return topology_flood.load_snapshot(session=sid) if sid \
-            else topology_flood.load_snapshot()
+        sid = _require_session(session, "读取泛洪拓扑")
+        return topology_flood.load_snapshot(session=sid)
+
+    def cli_load_flood(self):
+        """CLI 显式全局泛洪快照读取（仅 CLI 兼容入口使用）。"""
+        from core import topology_flood
+
+        return topology_flood.cli_load_snapshot()
 
     def load_vision(self, session: str = "", workspace_id: str | None = None) -> dict | None:
-        """读视觉巡检快照（无 session 时保持旧调用契约）。"""
+        """读指定会话的视觉巡检快照；会话无快照返回 None，绝不回落全局。"""
         from core import auto_topology
 
-        sid = str(session or "")
-        return auto_topology.load_snapshot(session=sid) if sid \
-            else auto_topology.load_snapshot()
+        sid = _require_session(session, "读取视觉巡检快照")
+        return auto_topology.load_snapshot(session=sid)
+
+    def cli_load_vision(self) -> dict | None:
+        """CLI 显式全局视觉巡检快照读取（仅 CLI 兼容入口使用）。"""
+        from core import auto_topology
+
+        return auto_topology.cli_load_snapshot()
 
     def flood_meta(self, session: str = "", workspace_id: str | None = None) -> dict:
         """只读泛洪快照的元数据（不构造 Topology）。"""
@@ -137,32 +164,26 @@ class TopologyRepository:
 
     # ------------------------------------------------------------ 写
     def save_flood(self, topo, session: str = "", workspace_id: str | None = None) -> Path:
-        """保存泛洪拓扑（元数据由底层写盘函数注入，保证任何写路径都带 _meta）。"""
+        """保存泛洪拓扑到指定会话（元数据由底层写盘函数注入）。"""
         from core import topology_flood
 
-        return topology_flood.save_snapshot(topo, session=str(session or ""))
+        sid = _require_session(session, "保存泛洪拓扑")
+        return topology_flood.save_snapshot(topo, session=sid)
 
     def save_vision(self, result: dict, session: str = "", workspace_id: str | None = None) -> None:
-        """保存视觉巡检结论（元数据由底层写盘函数注入）。"""
+        """保存视觉巡检结论到指定会话（元数据由底层写盘函数注入）。"""
         from core import auto_topology
 
-        auto_topology._save_snapshot(result, session=str(session or ""))
+        sid = _require_session(session, "保存视觉巡检结论")
+        auto_topology._save_snapshot(result, session=sid)
 
     # ------------------------------------------------------------ 注入上下文
-    def flood_context(self, session: str = "", max_chars: int = 1200) -> str:
-        """实测拓扑的提示词段落（agent 注入统一入口）。
-
-        session 非空读会话快照、无 session 回落全局；age 取值与 load_flood
-        同一份文件，避免年龄错配。
-        """
+    @staticmethod
+    def _flood_context_text(topo, age: float | None, max_chars: int) -> str:
         from core import topology_flood
 
-        topo = self.load_flood(session)
         if topo is None or not topo.devices:
             return ""
-        sid = str(session or "")
-        age = topology_flood.snapshot_age_min(session=sid) if sid \
-            else topology_flood.snapshot_age_min()
         body = topology_flood.context_for_model(topo, max_chars=max_chars)
         head = ("\n\n【实测拓扑（LLDP/MAC 泛洪发现，可信度高于图片识读；"
                 "与图片结论冲突时以本段为准）】\n")
@@ -171,12 +192,35 @@ class TopologyRepository:
                      f"调用 discover_topology 重新探测）")
         return head + body
 
+    def flood_context(self, session: str = "", max_chars: int = 1200) -> str:
+        """指定会话实测拓扑的提示词段落（缺 session 拒绝，不回落全局）。"""
+        from core import topology_flood
+
+        sid = _require_session(session, "读取泛洪拓扑上下文")
+        topo = self.load_flood(sid)
+        age = topology_flood.snapshot_age_min(session=sid) if topo is not None else None
+        return self._flood_context_text(topo, age, max_chars)
+
+    def cli_flood_context(self, max_chars: int = 1200) -> str:
+        """CLI 显式全局实测拓扑上下文（仅 CLI 兼容入口使用）。"""
+        from core import topology_flood
+
+        topo = topology_flood.cli_load_snapshot()
+        age = topology_flood.cli_snapshot_age_min() if topo is not None else None
+        return self._flood_context_text(topo, age, max_chars)
+
     def vision_context(self, session: str = "", max_chars: int = 1500) -> str:
-        """视觉巡检拓扑的提示词段落（agent / rag 注入统一入口）。"""
+        """指定会话视觉巡检拓扑的提示词段落（缺 session 拒绝，不回落全局）。"""
         from core import auto_topology
 
-        return auto_topology.context_for_model(max_chars=max_chars,
-                                               session=str(session or ""))
+        sid = _require_session(session, "读取视觉巡检拓扑上下文")
+        return auto_topology.context_for_model(max_chars=max_chars, session=sid)
+
+    def cli_vision_context(self, max_chars: int = 1500) -> str:
+        """CLI 显式全局视觉巡检上下文（仅 CLI 兼容入口使用）。"""
+        from core import auto_topology
+
+        return auto_topology.cli_context_for_model(max_chars=max_chars)
 
     # ------------------------------------------------------------ 迁移 / 一致性
     def migrate_legacy(self, session: str = "", workspace_id: str | None = None) -> bool:
@@ -185,7 +229,8 @@ class TopologyRepository:
         只给已有快照补元数据，不造快照；新写的快照自带 _meta，无需迁移。
         """
         migrated = False
-        ws, sid = self.scope(session, workspace_id)
+        sid = _require_session(session, "迁移拓扑快照")
+        ws, sid = self.scope(sid, workspace_id)
         p = self.flood_path(sid, ws)
         data = _read_json(p)
         if data is not None and read_meta(data).get("legacy"):
@@ -206,7 +251,8 @@ class TopologyRepository:
         检查项：session_id 与请求 sid 是否相符；workspace_id 与反查结果是否相符；
         是否 v1 裸快照（需迁移）。问题记入 ``issues``，``ok`` 为总体结论。
         """
-        ws, sid = self.scope(session, workspace_id)
+        sid = _require_session(session, "检查拓扑快照一致性")
+        ws, sid = self.scope(sid, workspace_id)
         report: dict = {"ok": True, "workspace_id": ws, "session_id": sid,
                         "issues": [], "checked": []}
 
@@ -245,7 +291,7 @@ class TopologyRepository:
         """
         from core import auto_topology, topology_flood
 
-        sid = str(sid or "")
+        sid = _require_session(sid, "清理会话拓扑快照")
         candidates = [topology_flood.session_snapshot_path(sid)]
         candidates.extend(auto_topology.session_snapshot_paths(sid))
         removed: list[Path] = []

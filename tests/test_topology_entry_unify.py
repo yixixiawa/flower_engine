@@ -55,7 +55,7 @@ def test_snapshot_path_single_source():
     assert tf.SNAPSHOT_PATH == TOPOLOGY_SNAPSHOT_PATH
     assert topology_model.SNAPSHOT_PATH == TOPOLOGY_SNAPSHOT_PATH
     r = repo.TopologyRepository()
-    assert r.flood_path() == TOPOLOGY_SNAPSHOT_PATH  # CLI 全局路径
+    assert r.cli_flood_path() == TOPOLOGY_SNAPSHOT_PATH  # CLI 全局路径
     assert r.flood_path("sess-x") == tf.session_snapshot_path("sess-x")  # 会话路径
 
 
@@ -120,7 +120,7 @@ def test_cli_global_snapshot_path_still_readable(tmp_path, monkeypatch):
         "roles": {}, "loop_edges": [], "notes": [], "generated": "2026-12-01 00:00:00",
     }, ensure_ascii=False), encoding="utf-8")
     monkeypatch.setattr(tf, "SNAPSHOT_PATH", global_path)
-    topo = tf.load_snapshot()  # CLI 全局读取：不传 session
+    topo = tf.cli_load_snapshot()  # CLI 显式全局读取
     assert topo is not None and topo.devices == ["10.9.9.9:2099"]
 
 
@@ -128,7 +128,7 @@ def test_cli_global_constant_is_paths_value():
     """CLI 依赖的全局常量与 core.paths 唯一真值源一致。"""
     assert tf.SNAPSHOT_PATH == TOPOLOGY_SNAPSHOT_PATH
     assert topology_model.SNAPSHOT_PATH == TOPOLOGY_SNAPSHOT_PATH
-    assert repo.TopologyRepository().flood_path() == TOPOLOGY_SNAPSHOT_PATH
+    assert repo.TopologyRepository().cli_flood_path() == TOPOLOGY_SNAPSHOT_PATH
 
 
 # ---------------------------------------------------------------- A/B 会话隔离

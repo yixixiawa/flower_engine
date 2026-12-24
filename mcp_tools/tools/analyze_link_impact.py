@@ -22,6 +22,9 @@ def analyze_link_impact(a_device: str, b_device: str,
         b_device: 链路另一端
         session: 会话标识（由客户端可信注入）
     """
+    if err := _bootstrap.require_session(session, "分析链路影响"):
+        return err
+
     from core import topology_impact
 
     result = topology_impact.link_impact(

@@ -25,6 +25,9 @@ def capture_topology(keyword: str = "", force: bool = False,
         force: True 时即使画面没变化也强制重新识读
         session: 会话标识（由客户端可信注入），巡检快照写到本会话目录
     """
+    if err := _bootstrap.require_session(session, "截取拓扑巡检"):
+        return err
+
     from core import auto_topology
 
     try:

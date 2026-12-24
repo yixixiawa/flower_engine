@@ -2558,10 +2558,14 @@ class MainWindow(QMainWindow):
             self.worker.submit("command", name="vision")
         elif cmd == "topology":
             # 手动触发自动巡检（force=True：无视画面差分，重新识读）
+            # 全局隔离 Phase 1：快照必须归属当前会话；无会话明确提示、不截图/写全局。
+            if self.current_session is None:
+                self._echo("自动拓扑巡检未执行：请先打开或新建一个会话，再执行 /topology。")
+                return
             self._echo("自动拓扑巡检：截取 eNSP/虚拟机窗口并识读…")
             self.worker.submit("auto_vision", force=True,
                                keyword=rest or None,
-                               sid=self.current_session.sid if self.current_session else "")
+                               sid=self.current_session.sid)
         elif cmd == "autovision":
             arg = rest.lower()
             if arg in ("on", "开", "1", "true"):

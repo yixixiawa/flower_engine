@@ -23,6 +23,9 @@ def find_network_path(source: str, target: str, session: str = "",
         session: 会话标识（由客户端可信注入）
         avoid: 需要绕开的设备，逗号分隔；留空表示不绕开
     """
+    if err := _bootstrap.require_session(session, "查询网络路径"):
+        return err
+
     from core.topology_facts import SnapshotUnavailable, SnapshotUntrusted, load_facts
     from core.topology_graph import TopologyGraph
 

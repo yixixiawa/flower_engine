@@ -21,6 +21,9 @@ def analyze_device_impact(device: str, session: str = "",
         session: 会话标识（由客户端可信注入）
         max_hops: 给出推理路径时的最大跳数，默认 3
     """
+    if err := _bootstrap.require_session(session, "分析设备影响"):
+        return err
+
     from core import topology_impact
 
     result = topology_impact.device_impact(

@@ -20,6 +20,9 @@ def compare_topology_snapshots(session: str = "") -> str:
     Args:
         session: 会话标识（由客户端可信注入）
     """
+    if err := _bootstrap.require_session(session, "比较拓扑快照"):
+        return err
+
     from core import topology_change
 
     result = topology_change.compare(session=str(session or ""))

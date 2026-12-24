@@ -41,6 +41,7 @@ from pathlib import Path
 
 from core.paths import BASE_DIR
 from core.paths import TOPOLOGY_SNAPSHOT_PATH as SNAPSHOT_PATH  # 唯一真值源在 core.paths
+from core.session_skills import SessionError, safe_name
 
 # 泛洪用的只读命令（全部 display/show，命中 command_guard 的 allow 级）
 # 顺序有讲究：先拿身份，再拿邻居，最后兜底
@@ -955,45 +956,38 @@ def session_snapshot_path(sid: str) -> Path:
     """
     from core.session_skills import session_dir
 
+    sid = safe_name(str(sid or "").strip(), "会话标识")
     return session_dir(sid) / "topology_discovered.json"
 
 
 def _resolve_load_path(path: Path | None, session: str) -> Path:
-    """读路径：会话快照优先；会话没有自己的快照才回落全局（兼容旧数据 / CLI）。
+    """读路径：显式 path 优先；否则只读会话自己的快照，绝不回落全局。
 
-    显式传了 ``path`` 时以它为准（测试注入、CLI --from-snapshot 的老行为）。
+    CLI 全局读取走显式 ``cli_load_snapshot()`` / ``cli_snapshot_age_min()``。
     """
     if path is not None:
         return path
-    if session:
-        candidate = session_snapshot_path(session)
-        if candidate.exists():
-            return candidate
-    return SNAPSHOT_PATH
+    sid = str(session or "").strip()
+    if not sid:
+        raise SessionError(
+            "缺少会话标识：拓扑快照读取必须绑定具体会话；"
+            "CLI 全局读取请使用 cli_load_snapshot() / cli_snapshot_age_min()")
+    return session_snapshot_path(sid)
 
 
 def _resolve_save_path(path: Path | None, session: str) -> Path:
-    """写路径：给了 session 就**一律**写会话自己的快照，不看它是否已存在。
-
-    读路径用「存在才用、否则回落全局」做兼容；写路径绝不能复用这个逻辑——
-    否则会话第一次泛洪发现时快照还不存在，就会被写进全局文件，A 会话的
-    拓扑就会污染全局、B 会话读到（Phase 4 要消除的正是这种串味）。
-    """
+    """写路径：显式 path 优先；否则必须给出 session 并写到会话目录。"""
     if path is not None:
         return path
-    if session:
-        return session_snapshot_path(session)
-    return SNAPSHOT_PATH
+    sid = str(session or "").strip()
+    if not sid:
+        raise SessionError(
+            "缺少会话标识：拓扑快照保存必须绑定具体会话；"
+            "CLI 全局保存请使用 cli_save_snapshot()")
+    return session_snapshot_path(sid)
 
 
-def save_snapshot(topo: Topology, path: Path | None = None,
-                  session: str = "") -> Path:
-    """把发现的拓扑落盘（供下次启动直接复用，避免每次都泛洪）。
-
-    ``session`` 非空且未显式给 ``path`` 时写到会话自己的快照目录；
-    否则写全局 SNAPSHOT_PATH（旧行为，CLI / 老调用不变）。
-    """
-    path = _resolve_save_path(path, session)
+def _write_snapshot_at(topo: Topology, path: Path, session: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     data = topo.to_dict()
     data["_说明"] = ("拓扑泛洪发现的实测结果（display lldp neighbor / display mac-address）。"
@@ -1010,9 +1004,19 @@ def save_snapshot(topo: Topology, path: Path | None = None,
     return path
 
 
-def load_snapshot(path: Path | None = None, session: str = "") -> Topology | None:
-    """读取上次的发现结果（会话快照优先，回落全局）。"""
-    path = _resolve_load_path(path, session)
+def save_snapshot(topo: Topology, path: Path | None = None,
+                  session: str = "") -> Path:
+    """把发现的拓扑写到指定会话目录（会话 API 缺 session 直接拒绝）。"""
+    path = _resolve_save_path(path, session)
+    return _write_snapshot_at(topo, path, str(session or "").strip())
+
+
+def cli_save_snapshot(topo: Topology, path: Path | None = None) -> Path:
+    """CLI 显式全局保存（历史全局快照路径，仅 CLI 入口调用）。"""
+    return _write_snapshot_at(topo, path or SNAPSHOT_PATH, "")
+
+
+def _load_snapshot_file(path: Path) -> Topology | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
@@ -1033,12 +1037,33 @@ def load_snapshot(path: Path | None = None, session: str = "") -> Topology | Non
     return topo
 
 
+def load_snapshot(path: Path | None = None, session: str = "") -> Topology | None:
+    """读取指定会话自己的发现结果（会话无快照返回 None，不回落全局）。"""
+    path = _resolve_load_path(path, session)
+    return _load_snapshot_file(path)
+
+
+def cli_load_snapshot(path: Path | None = None) -> Topology | None:
+    """CLI 显式全局快照读取（兼容旧 ``data/topology_discovered.json``）。"""
+    return _load_snapshot_file(path or SNAPSHOT_PATH)
+
+
 def snapshot_age_min(path: Path | None = None, session: str = "") -> float | None:
-    """快照距今多少分钟（读的是与 load_snapshot 同一份文件，避免年龄错配）。"""
+    """指定会话快照距今多少分钟（读的是与 load_snapshot 同一份文件，避免年龄错配）。"""
     import os
     path = _resolve_load_path(path, session)
     try:
         return round((time.time() - os.path.getmtime(path)) / 60.0, 1)
+    except Exception:
+        return None
+
+
+def cli_snapshot_age_min(path: Path | None = None) -> float | None:
+    """CLI 显式全局快照年龄。"""
+    import os
+    target = path or SNAPSHOT_PATH
+    try:
+        return round((time.time() - os.path.getmtime(target)) / 60.0, 1)
     except Exception:
         return None
 
@@ -1051,7 +1076,8 @@ def discover(devices: list[dict] | None = None, roots: list[str] | None = None,
              session: str = "") -> Topology:
     """一步到位：泛洪 → 解析 → 推导 → 返回拓扑。
 
-    ``save=True`` 且给了 ``session`` 时，快照写到该会话自己的目录；否则全局。
+    ``save=True`` 时必须给出 ``session``，快照写到该会话自己的目录；
+    CLI 全局保存走显式 ``cli_save_snapshot()``。
     ``devices`` 为空时也从注册表按会话作用域取设备（Phase 4 隔离）。
     """
     if devices is None:
@@ -1106,11 +1132,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.from_snapshot:
-        topo = load_snapshot()
+        topo = cli_load_snapshot()
         if topo is None:
             print(f"没有找到落盘快照：{SNAPSHOT_PATH}")
             return 2
-        age = snapshot_age_min()
+        age = cli_snapshot_age_min()
         if age is not None:
             print(f"（快照生成于 {topo.generated}，约 {age} 分钟前）")
     else:
@@ -1132,7 +1158,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"开始泛洪发现：{len(devices)} 台设备，并发 {args.workers}…")
         roots = [x for x in args.roots.split(",") if x.strip()]
         topo = discover(devices, roots=roots or None, workers=args.workers,
-                        timeout=args.timeout, save=args.save, progress=_progress)
+                        timeout=args.timeout, save=False, progress=_progress)
+        if args.save:
+            cli_save_snapshot(topo)
 
     if args.format == "json":
         print(json.dumps(topo.to_dict(), ensure_ascii=False, indent=2))

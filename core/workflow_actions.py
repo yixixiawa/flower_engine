@@ -306,9 +306,9 @@ def action_topology_check(ctx) -> dict:
     except Exception as e:  # noqa: BLE001  快照损坏要如实报，不吞
         raise StepFailed(f"读取拓扑快照失败：{type(e).__name__}: {e}") from e
 
-    # topology_flood.load_snapshot 在「会话快照不存在」时会回落到全局快照。
-    # 巡检报告不能把全局（甚至别的会话）的拓扑写成本会话的结论，因此这里按
-    # 物理路径是否存在来判定归属：会话路径不存在 → 视为没有可用快照。
+    # 全局隔离 Phase 1：Repository 的会话 API 只读本会话路径、缺 session 拒绝、
+    # 无快照返回 None，不再回落全局。这里继续按物理路径 + 元数据判定归属，防止
+    # 旧版/拷贝来的快照里 session_id/workspace_id 与本请求不一致时被当成本会话结论。
     note = ""
     if topo is not None and ctx.session_id:
         try:
@@ -328,12 +328,11 @@ def action_topology_check(ctx) -> dict:
     links = len(getattr(topo, "links", []) or []) if topo is not None else 0
     generated = str(getattr(topo, "generated", "") or "") if topo is not None else ""
     age = None
-    if topo is not None:
+    if topo is not None and ctx.session_id:
         try:
             from core import topology_flood
 
-            age = topology_flood.snapshot_age_min(session=ctx.session_id) \
-                if ctx.session_id else topology_flood.snapshot_age_min()
+            age = topology_flood.snapshot_age_min(session=ctx.session_id)
         except Exception:  # noqa: BLE001  年龄只是参考信息
             age = None
 

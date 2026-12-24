@@ -524,16 +524,15 @@ def ask(query: str, show_thinking: bool = True, stream: bool = True,
             content = prompt
 
     # 拓扑快照注入：自动巡检的当前拓扑结论作为 system 消息，供回答时参考。
-    # Phase 4：走 TopologyRepository 按会话读，CLI 无 session 时回落全局。
+    # Phase 4 / 全局隔离 Phase 1：只读本会话快照；无 session（CLI 旧调用）不注入，
+    # 绝不隐式读全局，也不吞掉无效会话标识的身份错误。
     messages: list[dict] = []
-    try:
+    if str(session or "").strip():
         from core.topology_repository import TopologyRepository
 
         ctx = TopologyRepository().vision_context(session=session, max_chars=800)
         if ctx:
             messages.append({"role": "system", "content": ctx.strip()})
-    except Exception:
-        pass
     messages.append({"role": "user", "content": content})
 
     result = stream_chat(

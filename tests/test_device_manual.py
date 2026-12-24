@@ -220,13 +220,14 @@ def test_topology_for_device_extracts_neighbors(monkeypatch):
         parents={"SW1": "AR1"},
         generated="2026-11-12 20:00:00",
     )
-    monkeypatch.setattr(tf, "load_snapshot", lambda path=None: topo)
+    monkeypatch.setattr(tf, "load_snapshot",
+                        lambda path=None, session="": topo)
 
-    text = dm.topology_for_device("SW1")
+    text = dm.topology_for_device("SW1", session="dm-test")
 
     assert "GE0/0/1" in text and "AR1" in text
     assert "上级设备" in text
-    assert dm.topology_for_device("不存在的设备") == ""
+    assert dm.topology_for_device("不存在的设备", session="dm-test") == ""
 
 
 # ---------------------------------------------------------------- Wiki 化（LLM 说明书）
@@ -315,10 +316,11 @@ def test_topology_for_device_extracts_neighbors(monkeypatch):
         parents={"SW1": "AR1"},
         generated="2026-11-12 20:00:00",
     )
-    monkeypatch.setattr(tf, "load_snapshot", lambda path=None: topo)
+    monkeypatch.setattr(tf, "load_snapshot",
+                        lambda path=None, session="": topo)
 
-    text = dm.topology_for_device("SW1")
+    text = dm.topology_for_device("SW1", session="dm-test")
 
     assert "GE0/0/1" in text and "AR1" in text
     assert "上级设备" in text
-    assert dm.topology_for_device("不存在的设备") == ""
+    assert dm.topology_for_device("不存在的设备", session="dm-test") == ""

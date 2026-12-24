@@ -24,6 +24,7 @@ from pathlib import Path
 
 from core import screen_capture
 from core.paths import BASE_DIR
+from core.session_skills import SessionError, safe_name
 
 SNAPSHOT_JSON = BASE_DIR / "data" / "topology_snapshot.json"
 SNAPSHOT_MD = BASE_DIR / "data" / "topology_snapshot.md"
@@ -45,7 +46,7 @@ def notice(keyword: str | None = None) -> str:
         "[自动拓扑巡检] 已开启，即将自动执行一次：",
         f"  · 目标窗口：{('「' + target['title'] + '」') if target else '（未找到 eNSP / 虚拟机窗口，将跳过）'}",
         "  · 截图只保存在本机 logs/captures/，不上传；识读由本地多模态模型完成",
-        "  · 识读结论会存到 data/topology_snapshot.md，供后续对话引用",
+        "  · 识读结论会存到本会话的快照目录（session/<sid>/topology_snapshot.md），供后续对话引用",
         "  · 若窗口被遮挡，可能需要短暂把它切到前台（不影响窗口内容）",
         "  · 关闭方式：启动时加 --no-auto-vision，或对话中 /autovision off（GUI 在设置里）",
     ]
@@ -59,23 +60,30 @@ def session_snapshot_paths(sid: str) -> tuple[Path, Path]:
 
     Phase 4：巡检结论按会话落盘，避免 A 会话「看到的拓扑」被注入 B 会话。
     与泛洪快照同在 ``session/<sid>/`` 下，仅文件名不同。
+    会话 API 强制校验非空合法会话标识（空身份直接抛 ``SessionError``）。
     """
     from core.session_skills import session_dir
 
-    base = session_dir(sid)
+    safe_name(str(sid or "").strip(), "会话标识")
+    base = session_dir(str(sid).strip())
     return base / "topology_snapshot.json", base / "topology_snapshot.md"
 
 
-def _resolve_paths(session: str) -> tuple[Path, Path]:
-    """会话快照路径；无 session 时回落全局路径（兼容 CLI / 老测试）。"""
-    if session:
-        return session_snapshot_paths(session)
+def cli_snapshot_paths() -> tuple[Path, Path]:
+    """CLI 显式全局快照路径（仅 CLI / 迁移入口使用，业务路径禁止调用）。"""
     return SNAPSHOT_JSON, SNAPSHOT_MD
 
 
-def load_snapshot(session: str = "") -> dict | None:
-    """读取上次巡检快照（会话快照优先，回落全局；无 / 损坏时返回 None）"""
-    path, _ = _resolve_paths(session)
+def _paths_for(session: str, cli_global: bool) -> tuple[Path, Path]:
+    """路径选择只认显式模式：会话 API 必须给出 session；全局只给 CLI 显式入口。"""
+    if cli_global:
+        if str(session or "").strip():
+            raise SessionError("session 与 cli_global 不能同时使用")
+        return cli_snapshot_paths()
+    return session_snapshot_paths(session)
+
+
+def _read_snapshot_file(path: Path) -> dict | None:
     if not path.exists():
         return None
     try:
@@ -85,12 +93,26 @@ def load_snapshot(session: str = "") -> dict | None:
         return None
 
 
-def _save_snapshot(result: dict, session: str = "") -> None:
+def load_snapshot(session: str = "") -> dict | None:
+    """读取指定会话自己的巡检快照（无 / 损坏返回 None，绝不回退全局）。"""
+    path, _ = session_snapshot_paths(session)
+    return _read_snapshot_file(path)
+
+
+def cli_load_snapshot() -> dict | None:
+    """CLI 显式全局快照读取（兼容旧 ``data/topology_snapshot.*``）。"""
+    path, _ = cli_snapshot_paths()
+    return _read_snapshot_file(path)
+
+
+def _save_snapshot(result: dict, session: str = "", *, cli_global: bool = False) -> None:
     """巡检结论落盘：JSON（机器读）+ Markdown（人读）。
 
-    session 非空写到会话自己的目录；否则写全局（旧行为）。
+    默认会话 API：必须显式 session，写到该会话自己的目录。
+    ``cli_global=True`` 仅供显式 CLI 入口写全局路径（兼容旧数据布局）。
     """
-    path, md_path = _resolve_paths(session)
+    path, md_path = _paths_for(session, cli_global)
+    scope_sid = "" if cli_global else str(session or "").strip()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         # Phase 4：写入作用域元数据（repository 延迟 import 避免环）。
@@ -98,7 +120,7 @@ def _save_snapshot(result: dict, session: str = "") -> None:
         try:
             from core.topology_repository import META_KEY, build_meta
 
-            payload[META_KEY] = build_meta(session=session, kind="vision")
+            payload[META_KEY] = build_meta(session=scope_sid, kind="vision")
         except Exception:  # noqa: BLE001
             pass
         path.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
@@ -115,12 +137,11 @@ def _save_snapshot(result: dict, session: str = "") -> None:
 
 
 def snapshot_age_h(snapshot: dict | None = None) -> float | None:
-    """快照距今多少小时（无时间戳返回 None）"""
-    snap = snapshot or load_snapshot()
-    if not snap or not snap.get("time"):
+    """快照距今多少小时（无时间戳返回 None；不隐式读全局文件）。"""
+    if not snapshot or not snapshot.get("time"):
         return None
     try:
-        t = datetime.datetime.strptime(snap["time"], "%Y-%m-%d %H:%M:%S")
+        t = datetime.datetime.strptime(snapshot["time"], "%Y-%m-%d %H:%M:%S")
         return (datetime.datetime.now() - t).total_seconds() / 3600
     except ValueError:
         return None
@@ -131,30 +152,36 @@ def snapshot_fresh(max_age_h: float = SNAPSHOT_MAX_AGE_H, snapshot: dict | None 
     return age is not None and age <= max_age_h
 
 
-def context_for_model(max_chars: int = CONTEXT_MAX_CHARS, session: str = "") -> str:
-    """把快照结论做成可拼进系统提示词的段落（不新鲜/为空时返回空串）。
-
-    Phase 4：session 非空时读会话自己的巡检快照，避免跨会话串味。
-    """
-    snap = load_snapshot(session=session)
+def _context_text(snap: dict | None, max_chars: int = CONTEXT_MAX_CHARS) -> str:
     if not snap or not snapshot_fresh(snapshot=snap):
         return ""
     desc = (snap.get("description") or "").strip()
     if not desc:
         return ""
     if len(desc) > max_chars:
-        desc = desc[:max_chars] + "…（已截断，完整内容见 data/topology_snapshot.md）"
+        desc = desc[:max_chars] + "…（已截断，完整内容见本会话快照 Markdown）"
     return (f"\n\n【当前拓扑快照（{snap.get('time', '')} 由自动巡检采集，来源："
             f"{snap.get('window', '未知窗口')}）】\n{desc}\n"
             f"（引用以上信息时请注明来自自动巡检；若用户表示拓扑已变化，"
             f"可调用 capture_topology 工具重新查看）")
 
 
+def context_for_model(max_chars: int = CONTEXT_MAX_CHARS, session: str = "") -> str:
+    """把指定会话的快照结论做成系统提示词段落（空 session 拒绝，不读全局）。"""
+    return _context_text(load_snapshot(session=session), max_chars)
+
+
+def cli_context_for_model(max_chars: int = CONTEXT_MAX_CHARS) -> str:
+    """CLI 显式全局快照上下文（仅 CLI 兼容入口使用）。"""
+    return _context_text(cli_load_snapshot(), max_chars)
+
+
 # ---------------------------------------------------------------- 巡检执行
 
 def auto_inspect(keyword: str | None = None, provider=None, force: bool = False,
                  show_thinking: bool = False,
-                 on_think=None, on_answer=None, session: str = "") -> dict:
+                 on_think=None, on_answer=None, session: str = "",
+                 cli_global: bool = False) -> dict:
     """执行一次自动巡检（阻塞；GUI 请放线程里跑）。
 
     流程：截图（OpenCV 预处理 + 差分）→ 按需跳过 → 本地多模态识读 → 落盘快照。
@@ -165,7 +192,8 @@ def auto_inspect(keyword: str | None = None, provider=None, force: bool = False,
         force: True 时无视差分直接重新识图
         show_thinking: 打印/回调模型思考过程
         on_think / on_answer: 流式回调（GUI 打字机用）
-        session: 本轮巡检归属的会话；非空时快照写到该会话目录（Phase 4 隔离）
+        session: 本轮巡检归属的会话；会话 API 必须显式给出并写到该会话目录
+        cli_global: 仅 CLI 兼容入口使用：显式读写全局快照（不能与 session 同传）
 
     Returns:
         {ok, action, image, window, changed, description, summary, message, model}
@@ -175,6 +203,13 @@ def auto_inspect(keyword: str | None = None, provider=None, force: bool = False,
     result: dict = {"ok": False, "action": "failed", "image": None, "window": "",
                     "changed": 1.0, "description": "", "summary": "",
                     "message": "", "model": "", "time": ""}
+    # 在任何截图/模型/写盘之前校验作用域：会话 API 缺 session 直接抛身份错误。
+    if cli_global:
+        if str(session or "").strip():
+            raise SessionError("session 与 cli_global 不能同时使用")
+        session = ""
+    else:
+        session = safe_name(str(session or "").strip(), "会话标识")
 
     # 1) 截图
     cap = screen_capture.capture(keyword)
@@ -186,7 +221,7 @@ def auto_inspect(keyword: str | None = None, provider=None, force: bool = False,
     result["changed"] = cap.get("changed", 1.0)
 
     # 2) 画面没变 + 已有新鲜快照 → 跳过识图，复用结论
-    prev = load_snapshot(session=session)
+    prev = cli_load_snapshot() if cli_global else load_snapshot(session=session)
     if (not force and prev and prev.get("description")
             and snapshot_fresh(snapshot=prev)
             and cap.get("changed", 1.0) < screen_capture.CHANGED_RATIO):
@@ -228,7 +263,7 @@ def auto_inspect(keyword: str | None = None, provider=None, force: bool = False,
         "message": (f"已截取「{cap['window']['title']}」并由 {prov.name} 完成识读"
                     f"（{time.time() - started:.0f}s）"),
     })
-    _save_snapshot(result, session=session)
+    _save_snapshot(result, session=session, cli_global=cli_global)
     return result
 
 
