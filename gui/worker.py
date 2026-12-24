@@ -483,13 +483,21 @@ class AgentWorker(QThread):
             return
 
         started = time.time()
+        # 全局隔离 Phase 2：GUI 业务提问必须冻结真实会话身份，缺 sid 直接拒绝，
+        # 不静默落 default（FixPlan §8 禁止空 session 静默回退）。
+        raw_sid = str(p.get("sid") or "").strip()
+        if not raw_sid:
+            self.sig_log.emit("[请求] GUI 提问缺少会话标识（sid），已拒绝执行；"
+                              "请先创建或选择一个会话。")
+            self.sig_state.emit("就绪")
+            return
         # 【任务上下文快照（传值冻结）】本轮任务从启动到结束只认这份快照：
         # 用户中途切模式 / 换提供方 / 切会话，改动的都是 GUI 侧状态，影响不到
         # 正在跑的这一轮——旧任务的 mode/provider/sid 不会污染新上下文，
         # 新选择也不会倒灌进旧任务（submit 时 payload 已是独立字典，这里再显式
         # 拍一份不可变快照，杜绝后续代码误用 p 里的可变引用）。
         ctx = {
-            "sid": str(p.get("sid") or "default"),
+            "sid": raw_sid,
             "mode": str(p.get("mode") or "agent"),
             "provider": str(p.get("provider") or "") or active_name(),
             "parallel": bool(p.get("parallel")),

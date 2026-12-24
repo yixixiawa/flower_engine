@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Callable
 
 from core import workflow_approval, workflow_risk
-from core.request_context import RequestContext
+from core.request_context import RequestContext, resolve_session
 from core.workflow_execution import ExecutionHandle, WorkflowCancelled
 from core.workflow_types import (
     BLOCKED,
@@ -193,6 +193,9 @@ class WorkflowEngine:
         if problems:
             raise WorkflowSpecError("工作流定义非法：" + "；".join(problems))
 
+        # 全局隔离 Phase 2：Workflow 请求身份必须一致；有 context 时与 spec 冲突
+        # 直接拒绝，不静默以 context 覆盖 spec 的会话归属。
+        resolve_session(context, spec.session_id)
         own_context = context is None
         if context is None:
             context = RequestContext.create(

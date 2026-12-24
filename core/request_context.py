@@ -21,7 +21,8 @@ Phase 3 的强制规则（fixplan1 §Phase 3）：
    的落点：取消 A 不影响 B。
 3. workspace_id 由 ``device_registry.workspace_for_session()`` 推导（显式传入
    优先），与 Phase 2 的设备作用域解析保持同一套规则。
-4. 无 Qt / 无网络依赖，纯标准库，便于单测与打包（需进 spec hiddenimports）。
+4. 无 Qt / 无网络依赖，仅复用 ``core.session_skills.SessionError``，便于单测与打包
+   （需进 spec hiddenimports）。
 """
 from __future__ import annotations
 
@@ -30,6 +31,8 @@ import threading
 import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
+from core.session_skills import SessionError
 
 if TYPE_CHECKING:
     from core.model_policy import RouteSnapshot
@@ -135,3 +138,23 @@ class RequestContext:
             "device_id": self.device_id,
             "route": self.route.as_dict() if self.route is not None else None,
         }
+
+
+def resolve_session(context: "RequestContext | None", session: str = "") -> str:
+    """统一请求身份解析（全局隔离 Phase 2 / FixPlan §4.1）。
+
+    - 有 ``context``：以冻结的 ``context.session_id`` 为唯一身份；若同时传入
+      ``session`` 且非空，必须与之一致，否则抛 :class:`SessionError` 拒绝执行。
+    - 无 ``context``：仅允许 CLI / 旧测试兼容路径，返回 ``session``（去空白）。
+
+    禁止「context 优先于不一致 sid」：一部分链路认 context、另一部分认 sid，
+    会让同一请求读写两个会话。GUI / Workflow 正常请求必须在更早入口冻结 context。
+    """
+    raw = str(session or "").strip()
+    if context is None:
+        return raw
+    if raw and raw != context.session_id:
+        raise SessionError(
+            f"身份冲突：冻结 context.session_id={context.session_id!r} "
+            f"与传入 session={raw!r} 不一致，拒绝混用两种请求身份")
+    return context.session_id

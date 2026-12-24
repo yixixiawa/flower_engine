@@ -251,8 +251,10 @@ async def test_full_chain_identity_consistent(monkeypatch):
                         "run_agent", spy_run_agent)
 
     service = ConversationService(hub=spy_hub)
+    # 全局隔离 Phase 2：传入与冻结 ctx 一致的 session；展示层指针仍是 B，
+    # 身份一致性校验与「业务不读展示指针」两条约束同时验证。
     result = await service.run(
-        "你好", session="链路会话B", context=ctx,
+        "你好", session=ctx.session_id, context=ctx,
         on_think=lambda _: None, on_answer=lambda _: None)
 
     assert result.answer == "最终回答"
@@ -312,5 +314,5 @@ async def test_builtin_search_knowledge_uses_frozen_session(monkeypatch):
     monkeypatch.setattr(ag, "stream_chat", fake_stream_chat)
     monkeypatch.setattr(ag, "print_stats", lambda r: None)
 
-    await ag.run_agent("问题", None, context=ctx, session="检索会话B")
+    await ag.run_agent("问题", None, context=ctx, session=ctx.session_id)
     assert seen["session_id"] == ctx.session_id == "检索会话A"

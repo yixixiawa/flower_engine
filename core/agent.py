@@ -25,7 +25,7 @@ from core.llm_client import print_stats, stream_chat
 from core.model_policy import RouteSnapshot, load_policy
 from core.model_router import (TaskRequirements, decide_route, restore_route)
 from core.providers import Provider, get_provider, vision_capable
-from core.request_context import RequestContext
+from core.request_context import RequestContext, resolve_session
 from core.vision import VISION_BRIDGE_PREFIX, build_user_content, describe_images
 
 SYSTEM_PROMPT = """你是 NetworkClaw 网络运维助手，服务对象是网络工程师。你可以调用以下工具：
@@ -361,7 +361,8 @@ def _session_drifted(target: str, context: RequestContext | None = None) -> bool
     Phase 3 优先级：
     1. 携带 RequestContext → 只认冻结上下文自己的取消标志。GUI 切会话改的是
        `.current` / `_pinned`（展示层状态），与本请求无关，绝不让它改变身份。
-    2. 无 context（旧 CLI / 测试调用）→ 回落 `.current` 指针比对，兼容旧行为。
+    2. 无 context → 仅允许明确的 CLI / 老测试兼容路径，回落 `.current` 指针比对。
+       GUI / Workflow 正常请求必须在更早入口冻结 context，绝不走到这个分支。
 
     在主循环里每轮查而不只在入口查：一轮任务可能包含多轮工具调用（登录设备、
     泛洪拓扑，动辄数十秒），中途取消要尽快止损。
@@ -427,10 +428,11 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
             {"round","tool","args"}。GUI Phase 6 用它发 tool_started 事件，
             让界面上能看到「正在调用哪个工具」，而不是只在日志里留痕。
     """
-    # 【冻结身份】Phase 3：context 一旦传入，本轮会话身份只认它。session 参数
-    # 是旧调用路径的兼容入口；有 context 时一律以 context 为准，后续所有会话
-    # 相关读写都引用这两个局部变量，绝不回头读 .current / _pinned 全局指针。
-    sid = context.session_id if context is not None else str(session or "")
+    # 【冻结身份】Phase 3 / 全局隔离 Phase 2：context 一旦传入，本轮会话身份只认它。
+    # session 参数是旧调用路径的兼容入口；两者同时出现且不一致直接抛 SessionError，
+    # 避免一部分链路认 context、另一部分认 sid 造成串会话。后续所有读写只引用
+    # 这两个局部变量，绝不回头读 .current / _pinned 全局指针。
+    sid = resolve_session(context, session)
     ws_id = context.workspace_id if context is not None else ""
     # fixplan6 Phase 2：运行日志身份来自同一份冻结 ctx；无 ctx 的 CLI/旧调用
     # 留空（run_log 内部安全落到 default），绝不回头读进程级 session 指针。

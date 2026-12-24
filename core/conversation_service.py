@@ -18,7 +18,7 @@ from core.parallel import run_multimodal_parallel
 from core.model_policy import ModelMode, load_policy
 from core.model_router import FailureKind, RouteError, kind_of
 from core.providers import get_provider, list_providers
-from core.request_context import RequestContext
+from core.request_context import RequestContext, resolve_session
 
 
 @dataclass
@@ -86,6 +86,9 @@ class ConversationService:
         The caller owns history mutation. This keeps CLI and GUI free to choose
         their own persistence model while sharing the execution decision.
         """
+        # 全局隔离 Phase 2：入口先统一身份，context 与 session 同传时必须一致，
+        # 冲突直接拒绝；有 context 时后续所有分支只认冻结的 session_id。
+        sid = resolve_session(context, session)
         pname = provider or get_provider().name
         if parallel or mode == "parallel":
             selected_mode = "parallel"
@@ -153,13 +156,14 @@ class ConversationService:
         # 统一入口：hub 为 None / 工具不可用时 run_agent 会自动只挂内置
         # search_knowledge（provider 不支持工具则退化为纯对话），不再回退独立 RAG。
         system_prompt = PLAN_SYSTEM_PROMPT if selected_mode == "plan" else None
-        # fixplan1 Phase 3：context 是本轮冻结身份，优先于 session 字符串。
-        # 调用方（GUI worker）每次提问创建一份，CLI 未传则走 session 旧路径。
+        # fixplan1 Phase 3 / 全局隔离 Phase 2：context 是本轮冻结身份，
+        # 已在入口与 session 校验一致；调用方（GUI worker）每次提问创建一份，
+        # CLI 未传则走 session 旧路径。
         answer = await run_agent(
             text, self.hub, history=history, max_rounds=max_rounds,
             show_thinking=show_thinking, images=image_list or None,
             provider=pname, on_think=on_think, on_answer=on_answer,
-            session=session, on_confirmation=on_confirmation,
+            session=sid, on_confirmation=on_confirmation,
             on_tool_start=on_tool_start, on_step=on_step,
             system_prompt=system_prompt,
             mode=selected_mode,

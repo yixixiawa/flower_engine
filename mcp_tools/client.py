@@ -283,13 +283,15 @@ class McpHub:
             return f"服务端 {server} 未连接，无法调用 {name}"
         call_args = dict(arguments or {})
         schema = next((t["input_schema"] for t in self._tools if t["name"] == name), {})
-        if session and "session" in (schema.get("properties") or {}):
+        if "session" in (schema.get("properties") or {}):
             # 【可信侧强制覆盖】凡带 session 参数的工具，模型在 args 里伪造的
             # session 一律丢弃，只用调用方传入的可信 session：
             #  · 写操作（命令执行、手册沉淀）据此把记录落到正确会话；
             #  · 拓扑读写据此把快照归档到正确会话（Phase 4 隔离）；
             #  · 只读查询也必须用同一身份，否则模型能把 A 的上下文读进 B。
             # Phase 6（P6-06）：这里不再用 setdefault —— 作用域只由可信方决定。
+            # 全局隔离 Phase 2：即使可信 session 为空也覆盖，防止空身份下模型
+            # 伪造值透传；由工具的 require_session 统一返回明确身份拒绝。
             call_args["session"] = session
         try:
             result = await asyncio.wait_for(
