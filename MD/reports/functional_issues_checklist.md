@@ -215,3 +215,55 @@
   `docs/startup_and_auto_topology.md` §6 / §8 同步自检脚本与台账口径。
 - **证据留存（不入库）**：`output/p2p3_verify.json`、`output/p2p3_stderr.log`、
   `output/_verify_p2p3.py`。
+
+
+---
+
+## 6. CI 与请求取消注册表代码审查补充（2026-12-24）
+
+> 审查基线：`main` HEAD `cee70abf77074ce691d8a4d020644de03a334e7c`。
+> 审查方式：读取最新 workflow、`core/request_context.py`、MCP 门禁测试及对应 GitHub Actions 运行日志。
+> 本节记录审查发现，不代表已实施修复。
+
+### P1-03：CI 网络隔离子 Shell 使用了错误的 Python 解释器
+
+- **状态**：待修复；本次 CI 运行失败。
+- **证据**：GitHub Actions Run `51579666517` 的离线测试步骤执行：
+  ```bash
+  sudo unshare -n -- sh -c '
+    ip link set lo up 2>/dev/null || true
+    exec python -m pytest -m offline -v
+  '
+  ```
+  日志实际报错：`/usr/bin/python: No module named pytest`。
+- **根因**：依赖已通过 `actions/setup-python@v6` 对应解释器安装；进入 `sudo unshare` 后，sudo 的 PATH 环境重置使子 Shell 中的 `python` 解析为系统解释器，未找到测试依赖。
+- **影响**：pytest 未真正启动，离线测试和后续命令安全网关步骤均未完成。不能将该次运行描述为测试用例失败，也不能判定业务回归通过。
+- **建议**：在 sudo/unshare 之前通过 `command -v python` 固定解释器绝对路径，并将该路径作为参数传入隔离子 Shell；隔离内用该绝对路径执行 pytest。网络隔离探测步骤也应采用同一解释器来源。保留隔离生效检查，不得为了 CI 变绿而移除 `unshare -n`。
+- **验收**：日志显示离线测试由 Python 3.14.11 对应解释器启动；pytest 实际执行并产生完整统计；后续命令安全网关步骤执行；完整 CI 运行成功。
+
+### P2-05：RequestContext 未拒绝重复活跃 request_id
+
+- **状态**：代码风险已确认，待修复。
+- **位置**：`core/request_context.py::RequestContext.create()`、`release()`、`_CANCEL_EVENTS`。
+- **证据**：当前注册使用 `_CANCEL_EVENTS.setdefault(rid, threading.Event())`。显式传入相同 request_id 的第二个活跃请求会复用同一个 Event；两个不同 session 的请求因此可能共享取消状态。任一请求释放时还可能移除另一个请求仍在使用的注册项。
+- **影响**：取消 A 可能连带取消 B；A 的终态释放可能使 B 的取消查询失效。自动 UUID 路径不容易触发，但接口允许调用方传入 request_id，不能依赖调用者永远不重复。
+- **建议**：在注册锁内原子检查并拒绝重复活跃 request_id；同时设计注册所有权校验，防止旧 context 的迟到/重复 release 删除后来复用同一 ID 的新注册。不要仅把 `setdefault` 改成普通赋值。
+- **验收**：同 ID 第二次活跃创建明确失败；A/B 不共享 Event；旧 context 的迟到 release 不影响新注册；并发创建相同 ID 只有一个成功；不同 ID 的取消与释放互不影响。
+
+### P2-06：MCP 会话门禁动态零副作用覆盖不完整
+
+- **状态**：测试覆盖缺口；不是已确认的线上绕过漏洞。
+- **位置**：`tests/test_mcp_session_gate.py`。
+- **证据**：
+  - `test_all_session_tools_declare_session_and_gate` 对至少 26 个工具执行 AST 静态检查；
+  - `SESSION_GATE_CASES` 当前只有 12 个工具进行参数化的空 session 零副作用动态测试。
+- **影响**：静态检查只能证明函数源码包含 `require_session` 字样，不能严格证明它在截图、模型调用、文件写入、设备连接等副作用之前执行。
+- **建议**：优先为全部 26 个会话型 MCP 工具建立统一动态门禁用例，逐工具 mock/spy 其第一项业务副作用；如部分工具不适合统一参数化，必须在清单中说明理由并提供等价测试。AST 检查可以保留作为辅助，不得替代动态行为测试。
+- **验收**：每个会话型工具都有明确的动态覆盖记录；空 session 时返回稳定身份错误；业务副作用调用计数为 0；可信 session 覆盖伪造 session 的测试继续通过。
+
+### Node.js 版本与框架适配说明
+
+- 当前仓库为 Python 项目；审查到的仓库文件树未发现根目录 `package.json`、npm/pnpm/yarn lockfile、Vite/Webpack/TypeScript 项目配置。
+- `actions/checkout@v6` 与 `actions/setup-python@v6` 是 GitHub Actions 自身的 JavaScript Action 版本，不等于项目已安装或使用 Node.js 26.15.1。
+- 因此当前没有可供升级到 Node.js 26.15.1 的项目框架，也没有依据新增 Node 安装步骤。若未来引入 Node 项目，应再按其框架、依赖引擎范围和构建工具版本单独评估。
+- 本次不把 Node 20 弃用警告误记为上述 CI 失败的根因。
