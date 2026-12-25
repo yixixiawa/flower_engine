@@ -12,16 +12,57 @@
     P2-06：26 个会话型工具全部登记动态空身份用例，并按工具声明首个业务副作用的
     spy 目标；静态 AST 检查仅作辅助，名单不一致直接报差集（见
     `test_session_tool_catalog_matches_dynamic_cases`）。
+    P2-08：每个工具的 session 参数、门禁位置（工具函数入口
+    `_bootstrap.require_session`）、第一项业务副作用 spy 与动态测试位置
+    （参数化用例 id = 工具名，见 `test_empty_session_rejects_without_side_effects`）
+    均以 SESSION_GATE_CASES 为唯一清单；空身份同时校验空串、纯空白与省略参数。
 """
 from __future__ import annotations
 
 import ast
 import importlib
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
 TOOLS_DIR = Path(__file__).resolve().parent.parent / "mcp_tools" / "tools"
+
+
+class SessionGateCase(NamedTuple):
+    """一个会话型 MCP 工具的完整动态门禁矩阵记录（P2-08）。
+
+    - session_param：工具声明的会话参数名；
+    - gate：门禁位置（工具函数入口调用 `_bootstrap.require_session`）；
+    - first_side_effect：按执行顺序首个业务副作用 spy（`模块:属性`）；
+    - test_location：覆盖该工具的动态测试用例位置（参数化 id = 工具名）；
+    - args：触发第一项副作用所需的最小合法位置参数；
+    - extra_forbidden：除公共 forbid 与 first_side_effect 外的补充 spy。
+    """
+
+    tool: str
+    session_param: str
+    gate: str
+    first_side_effect: str
+    test_location: str
+    args: tuple
+    extra_forbidden: tuple[str, ...] = ()
+
+
+def _case(tool: str, args: tuple, first_side_effect: str,
+          extra_forbidden: tuple[str, ...] = ()) -> SessionGateCase:
+    return SessionGateCase(
+        tool=tool,
+        session_param="session",
+        gate=f"mcp_tools/tools/{tool}.py:{tool}:entry:_bootstrap.require_session",
+        first_side_effect=first_side_effect,
+        test_location=(
+            "tests/test_mcp_session_gate.py::"
+            f"test_empty_session_rejects_without_side_effects[{tool}]"
+        ),
+        args=args,
+        extra_forbidden=extra_forbidden,
+    )
 
 #: 公共副作用 spy：空身份时任何会话工具都不得触达这些全局读写入口。
 COMMON_FORBIDDEN = [
@@ -40,48 +81,54 @@ COMMON_FORBIDDEN = [
     ("core.session_skills", "list_sessions"),
 ]
 
-#: 每个用例 = (工具模块名, 最小合法位置参数, 该工具首个业务副作用 spy "module:attr")
-#: P2-06：26 个会话型工具全部登记动态空身份用例。参数用「最小合法值」而非 ()，
-#: 门禁若缺失，调用会真正命中副作用而不是先抛 TypeError；forbid 记录触达列表，
-#: 即便工具用 `except Exception` 把异常吞成文案（如 capture_topology），
+#: P2-06 / P2-08：26 个会话型工具全部登记动态空身份用例。参数用「最小合法值」
+#: 而非 ()，门禁若缺失，调用会真正命中副作用而不是先抛 TypeError；forbid 记录
+#: 触达列表，即便工具用 `except Exception` 把异常吞成文案（如 capture_topology），
 #: `touched == []` 仍能判定漏门禁。
 SESSION_GATE_CASES = [
-    ("workflow_report_overview", (), []),
-    ("export_workflow_report", (), []),
-    ("list_device_manuals", (), []),
-    ("read_device_manual", ("SW1",), []),
-    ("recent_device_history", ("SW1",), []),
-    ("search_knowledge", ("S5700",), []),
-    ("create_device_manual", ("SW1",), []),
-    ("update_device_manual_section", ("SW1", "常用配置", "sysname X"), []),
-    ("run_patrol_workflow", (), []),
-    ("check_telnet", ("127.0.0.1", 1), ["core.device_conn:probe_tcp"]),
-    ("exec_command", ("display version", "COM3"),
-     ["core.device_conn:open_serial"]),
-    ("exec_telnet_command", ("display version", "127.0.0.1"),
-     ["core.device_conn:open_telnet"]),
-    ("analyze_device_impact", ("SW1",), ["core.topology_impact:device_impact"]),
-    ("analyze_link_impact", ("SW1", "SW2"), ["core.topology_impact:link_impact"]),
-    ("analyze_redundancy", (), ["core.topology_redundancy:analyze"]),
-    ("capture_topology", (), ["core.auto_topology:auto_inspect"]),
-    ("compare_topology_snapshots", (), ["core.topology_change:compare"]),
-    ("discover_topology", (), ["core.device_registry:workspace_for_session",
-                              "core.device_registry:list_devices",
-                              "core.topology_flood:discover"]),
-    ("find_network_path", ("SW1", "SW2"), ["core.topology_facts:load_facts"]),
-    ("get_topology_snapshot", (), ["core.auto_topology:load_snapshot"]),
-    ("list_report_sessions", (), []),
-    ("list_session_skills", (), []),
-    ("load_discovered_topology", (), ["core.topology_flood:load_snapshot"]),
-    ("topology_mermaid", (), ["core.topology_flood:load_snapshot"]),
-    ("topology_summary", (), ["core.topology_flood:load_snapshot"]),
-    ("validate_topology", (), ["core.topology_validate:validate"]),
+    _case("workflow_report_overview", (), "core.data_report:collect"),
+    _case("export_workflow_report", (), "core.data_report:export"),
+    _case("list_device_manuals", (), "core.device_registry:identities"),
+    _case("read_device_manual", ("SW1",),
+          "core.device_registry:resolve_device"),
+    _case("recent_device_history", ("SW1",),
+          "core.device_registry:resolve_device"),
+    _case("search_knowledge", ("S5700",), "core.rag:build_index"),
+    _case("create_device_manual", ("SW1",), "core.device_manual:ensure_manual"),
+    _case("update_device_manual_section", ("SW1", "常用配置", "sysname X"),
+          "core.device_registry:resolve_device"),
+    _case("run_patrol_workflow", (), "core.workflow_patrol:run_patrol"),
+    _case("check_telnet", ("127.0.0.1", 1), "core.device_conn:probe_tcp"),
+    _case("exec_command", ("display version", "COM3"),
+          "core.device_conn:open_serial"),
+    _case("exec_telnet_command", ("display version", "127.0.0.1"),
+          "core.device_conn:open_telnet"),
+    _case("analyze_device_impact", ("SW1",),
+          "core.topology_impact:device_impact"),
+    _case("analyze_link_impact", ("SW1", "SW2"),
+          "core.topology_impact:link_impact"),
+    _case("analyze_redundancy", (), "core.topology_redundancy:analyze"),
+    _case("capture_topology", (), "core.auto_topology:auto_inspect"),
+    _case("compare_topology_snapshots", (), "core.topology_change:compare"),
+    _case("discover_topology", (), "core.topology_flood:discover",
+          extra_forbidden=("core.device_registry:workspace_for_session",
+                           "core.device_registry:list_devices")),
+    _case("find_network_path", ("SW1", "SW2"),
+          "core.topology_facts:load_facts"),
+    _case("get_topology_snapshot", (), "core.auto_topology:load_snapshot"),
+    _case("list_report_sessions", (), "core.session_skills:list_sessions"),
+    _case("list_session_skills", (), "core.device_manual:sessions_overview"),
+    _case("load_discovered_topology", (),
+          "core.topology_flood:load_snapshot"),
+    _case("topology_mermaid", (), "core.topology_flood:load_snapshot"),
+    _case("topology_summary", (), "core.topology_flood:load_snapshot"),
+    _case("validate_topology", (), "core.topology_validate:validate"),
 ]
 
 
-def _ast_session_tools() -> list[str]:
-    """AST 列出所有声明 session 参数的会话型 MCP 工具（模块名 = 函数名）。"""
-    names: list[str] = []
+def _ast_session_tools() -> dict[str, list[str]]:
+    """AST 列出所有声明 session 参数的会话型 MCP 工具及其参数名。"""
+    found: dict[str, list[str]] = {}
     for fp in sorted(TOOLS_DIR.glob("*.py")):
         if fp.name.startswith("_"):
             continue
@@ -90,22 +137,32 @@ def _ast_session_tools() -> list[str]:
                    if isinstance(n, ast.FunctionDef) and n.name == fp.stem), None)
         if fn is None:
             continue
-        if "session" in [a.arg for a in fn.args.args]:
-            names.append(fp.stem)
-    return names
+        args = [a.arg for a in fn.args.args]
+        if "session" in args:
+            found[fp.stem] = args
+    return found
 
 
 def test_session_tool_catalog_matches_dynamic_cases():
-    """静态名单与动态用例必须一一对应；工具增减时直接报差集（P2-06）。"""
-    ast_tools = set(_ast_session_tools())
-    dynamic_tools = {c[0] for c in SESSION_GATE_CASES}
+    """静态名单、动态用例与每个工具的矩阵记录一一对应（P2-06 / P2-08）。"""
+    ast_tools = _ast_session_tools()
+    dynamic_tools = {c.tool for c in SESSION_GATE_CASES}
     assert len(SESSION_GATE_CASES) == len(dynamic_tools), \
         "SESSION_GATE_CASES 存在重复工具"
-    assert ast_tools == dynamic_tools, (
+    assert set(ast_tools) == dynamic_tools, (
         "会话型工具名单与动态空身份用例不一致："
-        f"缺动态用例={sorted(ast_tools - dynamic_tools)}；"
-        f"多余/陈旧用例={sorted(dynamic_tools - ast_tools)}"
+        f"缺动态用例={sorted(set(ast_tools) - dynamic_tools)}；"
+        f"多余/陈旧用例={sorted(dynamic_tools - set(ast_tools))}"
     )
+    for case in SESSION_GATE_CASES:
+        assert case.session_param in ast_tools[case.tool], (
+            f"{case.tool} 记录的 session 参数 {case.session_param!r} "
+            f"不在真实签名 {ast_tools[case.tool]}"
+        )
+        assert case.gate.endswith(f"{case.tool}:entry:_bootstrap.require_session")
+        assert case.first_side_effect.count(":") == 1
+        assert case.test_location.endswith(
+            f"test_empty_session_rejects_without_side_effects[{case.tool}]")
 
 
 def test_all_session_tools_declare_session_and_gate():
@@ -131,14 +188,13 @@ def test_all_session_tools_declare_session_and_gate():
     assert not bad, f"以下工具缺少 require_session 门禁：{bad}"
 
 
-@pytest.mark.parametrize("tool_name,args,extra_forbidden", SESSION_GATE_CASES,
-                         ids=[c[0] for c in SESSION_GATE_CASES])
-def test_empty_session_rejects_without_side_effects(tool_name, args,
-                                                    extra_forbidden,
-                                                    monkeypatch):
-    """空身份直接拒绝，且不触达任何业务/写盘模块（逐工具 spy）。"""
+@pytest.mark.parametrize("case", SESSION_GATE_CASES,
+                         ids=[c.tool for c in SESSION_GATE_CASES])
+def test_empty_session_rejects_without_side_effects(case, monkeypatch):
+    """空身份直接拒绝，且不触达该工具第一项业务副作用及公共全局入口。"""
     from mcp_tools.tools import _bootstrap
 
+    tool_name = case.tool
     mod = importlib.import_module(f"mcp_tools.tools.{tool_name}")
     fn = getattr(mod, tool_name)
 
@@ -151,17 +207,25 @@ def test_empty_session_rejects_without_side_effects(tool_name, args,
         return _boom
 
     targets = list(COMMON_FORBIDDEN) + [
-        tuple(t.split(":", 1)) for t in extra_forbidden
+        tuple(t.split(":", 1))
+        for t in (case.first_side_effect, *case.extra_forbidden)
     ]
+    seen: set[tuple[str, str]] = set()
     for mod_name, attr in targets:
+        if (mod_name, attr) in seen:
+            continue
+        seen.add((mod_name, attr))
         obj = importlib.import_module(mod_name)
         if not hasattr(obj, attr):
             pytest.fail(f"spy 目标不存在：{mod_name}.{attr}")
         monkeypatch.setattr(obj, attr, forbid(f"{mod_name}.{attr}"))
 
-    out = fn(*args, session="")
-    assert "缺少会话标识" in out, f"{tool_name} 未拒绝空身份：{out}"
-    assert not touched, f"{tool_name} 空身份触达了副作用：{touched}"
+    session_param = case.session_param
+    for kwargs in ({}, {session_param: ""}, {session_param: "   "}):
+        out = fn(*case.args, **kwargs)
+        assert "缺少会话标识" in out, \
+            f"{tool_name} 未拒绝空身份（{kwargs}）：{out}"
+        assert not touched, f"{tool_name} 空身份触达了副作用：{touched}"
     assert _bootstrap.require_session("", tool_name)
 
 
