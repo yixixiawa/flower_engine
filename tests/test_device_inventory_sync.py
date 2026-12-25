@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -249,12 +250,15 @@ def test_prune_access_and_record_access_are_thread_safe(tmp_path, monkeypatch):
     })
     monkeypatch.setattr(reg, "ACCESS_PATH", acc)
     prune_results: list[dict] = []
+    barrier = threading.Barrier(4)
 
     def writer(i: int) -> None:
+        barrier.wait(timeout=10)
         reg.record_access("telnet", host=f"10.20.0.{i}", port=2000,
                           workspace_id="wsA")
 
     def pruner() -> None:
+        barrier.wait(timeout=10)
         prune_results.append(sync.prune_access(acc, "default", stamp="TH"))
 
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -287,6 +291,26 @@ def test_prune_access_returns_error_and_releases_lock_on_invalid_json(tmp_path, 
     acc.write_text(json.dumps({"devices": {}}), encoding="utf-8")
     reg.record_access("telnet", host="10.0.0.1", port=2000, workspace_id="wsA")
     assert "wsA::10.0.0.1:2000" in json.loads(acc.read_text(encoding="utf-8"))["devices"]
+
+
+def test_prune_access_reports_lock_acquisition_failure(tmp_path, monkeypatch):
+    acc = _access(tmp_path, {
+        "default::192.168.1.10:2000": _telnet("192.168.1.10", 2000),
+    })
+    before = acc.read_bytes()
+
+    def deny_lock(path):
+        raise OSError("lock denied")
+
+    monkeypatch.setattr(sync, "file_lock", deny_lock)
+
+    res = sync.prune_access(acc, "default", stamp="LOCKFAIL")
+
+    assert res["ok"] is False
+    assert "归档访问历史失败" in res["error"]
+    assert "lock denied" in res["error"]
+    assert acc.read_bytes() == before
+    assert not list(tmp_path.glob("*.bak.*"))
 
 
 def test_atomic_write_failure_preserves_original_and_cleans_temp(tmp_path, monkeypatch):
