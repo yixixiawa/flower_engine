@@ -10,12 +10,18 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from core import device_registry as reg
 from tools import sync_device_inventory as sync
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _write(path: Path, data: dict) -> Path:
@@ -168,3 +174,142 @@ def test_cli_dry_run_does_not_touch_files(tmp_path, capsys):
     assert "访问登记：1 条" in out
     assert "可迁入台账候选 1 台" in out
     assert (inv.read_bytes(), acc.read_bytes()) == before
+
+
+_CHILD_PRUNE_SCRIPT = r"""
+import sys
+import time
+from pathlib import Path
+
+root, acc, marker = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+sys.path.insert(0, root)
+from tools import sync_device_inventory as sync
+
+original_backup = sync._backup
+
+
+def slow_backup(path, stamp):
+    marker.write_text("entered", encoding="utf-8")
+    time.sleep(1.5)
+    return original_backup(path, stamp)
+
+
+sync._backup = slow_backup
+res = sync.prune_access(acc, "default", stamp="P1")
+if not res.get("ok"):
+    print(res, file=sys.stderr)
+    raise SystemExit(2)
+print("prune-ok")
+"""
+
+
+def test_prune_access_serializes_with_concurrent_record_across_processes(tmp_path, monkeypatch):
+    """独立进程归档持锁期间，新登记必须等待并最终保留（P1-04）。"""
+    acc = _access(tmp_path, {
+        "default::192.168.1.10:2000": _telnet("192.168.1.10", 2000),
+        "wsA::192.168.1.20:2000": _telnet("192.168.1.20", 2000, ws="wsA"),
+    })
+    monkeypatch.setattr(reg, "ACCESS_PATH", acc)
+    marker = tmp_path / "backup_entered.txt"
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _CHILD_PRUNE_SCRIPT,
+         str(PROJECT_ROOT), str(acc), str(marker)],
+        cwd=str(PROJECT_ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True)
+    try:
+        deadline = time.time() + 15
+        while not marker.exists() and time.time() < deadline:
+            if proc.poll() is not None:
+                break
+            time.sleep(0.02)
+        assert marker.exists(), "子进程未进入归档备份阶段"
+        assert proc.poll() is None, "归档应在备份阶段持有锁并等待"
+
+        # 归档进程已读取旧快照、正持锁备份；此时新登记非目标 workspace。
+        reg.record_access("telnet", host="192.168.1.30", port=2099,
+                          workspace_id="wsA")
+        out, err = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert proc.returncode == 0, (out, err)
+    assert "prune-ok" in out
+
+    devices = json.loads(acc.read_text(encoding="utf-8"))["devices"]
+    assert "default::192.168.1.10:2000" not in devices
+    assert "wsA::192.168.1.20:2000" in devices
+    assert "wsA::192.168.1.30:2099" in devices
+
+
+def test_prune_access_and_record_access_are_thread_safe(tmp_path, monkeypatch):
+    """同进程多线程登记与归档交错：目标移除、其他保留、新登记不丢失。"""
+    acc = _access(tmp_path, {
+        "default::192.168.1.10:2000": _telnet("192.168.1.10", 2000),
+        "wsA::192.168.1.20:2000": _telnet("192.168.1.20", 2000, ws="wsA"),
+    })
+    monkeypatch.setattr(reg, "ACCESS_PATH", acc)
+    prune_results: list[dict] = []
+
+    def writer(i: int) -> None:
+        reg.record_access("telnet", host=f"10.20.0.{i}", port=2000,
+                          workspace_id="wsA")
+
+    def pruner() -> None:
+        prune_results.append(sync.prune_access(acc, "default", stamp="TH"))
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(writer, i) for i in range(3)]
+        futures.append(pool.submit(pruner))
+        for fut in futures:
+            fut.result()
+
+    assert prune_results and all(r.get("ok") for r in prune_results)
+    devices = json.loads(acc.read_text(encoding="utf-8"))["devices"]
+    assert "default::192.168.1.10:2000" not in devices
+    assert "wsA::192.168.1.20:2000" in devices
+    for i in range(3):
+        assert f"wsA::10.20.0.{i}:2000" in devices
+
+
+def test_prune_access_returns_error_and_releases_lock_on_invalid_json(tmp_path, monkeypatch):
+    acc = tmp_path / "device_access.json"
+    acc.write_text("{broken", encoding="utf-8")
+    before = acc.read_bytes()
+    monkeypatch.setattr(reg, "ACCESS_PATH", acc)
+
+    res = sync.prune_access(acc, "default", stamp="BAD")
+
+    assert res["ok"] is False
+    assert "归档访问历史失败" in res["error"]
+    assert acc.read_bytes() == before
+
+    # 失败路径已释放锁：恢复正常 JSON 后登记仍可执行。
+    acc.write_text(json.dumps({"devices": {}}), encoding="utf-8")
+    reg.record_access("telnet", host="10.0.0.1", port=2000, workspace_id="wsA")
+    assert "wsA::10.0.0.1:2000" in json.loads(acc.read_text(encoding="utf-8"))["devices"]
+
+
+def test_atomic_write_failure_preserves_original_and_cleans_temp(tmp_path, monkeypatch):
+    path = _write(tmp_path / "data.json", {"ok": 1})
+    before = path.read_bytes()
+
+    def fail_replace(src, dst):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(sync.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="replace failed"):
+        sync._atomic_write(path, {"ok": 2})
+
+    assert path.read_bytes() == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["data.json"]
+
+
+def test_cli_prune_returns_nonzero_on_error(tmp_path, capsys):
+    acc = tmp_path / "bad_access.json"
+    acc.write_text("{broken", encoding="utf-8")
+
+    rc = sync.main(["--access", str(acc), "--prune-access", "--workspace", "default"])
+
+    assert rc == 1
+    assert "FAIL:" in capsys.readouterr().out
+    assert acc.read_text(encoding="utf-8") == "{broken"

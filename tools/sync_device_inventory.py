@@ -24,6 +24,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -32,6 +33,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from core import device_registry as reg  # noqa: E402
+from core.file_lock import file_lock  # noqa: E402
 
 
 def _load(path: Path, default: dict) -> dict:
@@ -45,11 +47,23 @@ def _load(path: Path, default: dict) -> dict:
 
 
 def _atomic_write(path: Path, data: dict) -> None:
+    """唯一临时文件 + 原子替换；失败清理临时文件，不留下半写 JSON。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n",
-                   encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def _backup(path: Path, stamp: str) -> Path | None:
@@ -154,21 +168,32 @@ def migrate_access(inventory_path: Path, access_path: Path,
 
 def prune_access(access_path: Path, workspace: str = "default", *,
                  stamp: str | None = None) -> dict:
-    """归档并移除指定工作区的访问历史（保留其他工作区与备份文件）。"""
+    """归档并移除指定工作区的访问历史（保留其他工作区与备份文件）。
+
+    读取、过滤、备份、写回必须与 record_access() 遵守同一跨进程锁协议
+    （core.file_lock.file_lock）和同一进程内锁（device_registry._LOCK），
+    否则归档读到旧快照后会覆盖并发新登记。file_lock 不可重入，锁内只调用
+    不再次加锁的辅助函数。
+    """
     stamp = stamp or datetime.now().strftime("%Y%m%d_%H%M%S")
-    raw = _load(access_path, {"devices": {}})
-    normalized = reg._normalize_access(raw)
-    prefix = f"{reg._norm_ws(workspace)}{reg.WORKSPACE_SEP}"
-    kept = {k: v for k, v in (normalized.get("devices") or {}).items()
-            if not str(k).startswith(prefix)}
-    removed = len(normalized.get("devices") or {}) - len(kept)
-    if not removed:
-        return {"ok": True, "removed": 0, "backup": ""}
-    backup = _backup(access_path, stamp)
-    normalized["devices"] = kept
-    _atomic_write(access_path, normalized)
-    return {"ok": True, "removed": removed,
-            "backup": str(backup) if backup else "", "kept": len(kept)}
+    try:
+        with file_lock(access_path), reg._LOCK:
+            raw = _load(access_path, {"devices": {}})
+            normalized = reg._normalize_access(raw)
+            prefix = f"{reg._norm_ws(workspace)}{reg.WORKSPACE_SEP}"
+            kept = {k: v for k, v in (normalized.get("devices") or {}).items()
+                    if not str(k).startswith(prefix)}
+            removed = len(normalized.get("devices") or {}) - len(kept)
+            if not removed:
+                return {"ok": True, "removed": 0, "backup": ""}
+            backup = _backup(access_path, stamp)
+            normalized["devices"] = kept
+            _atomic_write(access_path, normalized)
+            return {"ok": True, "removed": removed,
+                    "backup": str(backup) if backup else "", "kept": len(kept)}
+    except Exception as e:  # noqa: BLE001  锁/读取/备份/写入失败必须返回明确错误
+        return {"ok": False,
+                "error": f"归档访问历史失败：{type(e).__name__}: {e}"}
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -205,6 +230,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.prune_access:
         res = prune_access(acc_path, args.workspace)
+        if not res.get("ok"):
+            print(f"FAIL: {res.get('error')}")
+            return 1
         print(f"OK: 归档移除访问记录 {res['removed']} 条，剩余 {res.get('kept', 0)} 条；"
               f"备份：{res['backup'] or '无（无需写入）'}")
         return 0
