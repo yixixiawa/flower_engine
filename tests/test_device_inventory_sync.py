@@ -313,3 +313,105 @@ def test_cli_prune_returns_nonzero_on_error(tmp_path, capsys):
     assert rc == 1
     assert "FAIL:" in capsys.readouterr().out
     assert acc.read_text(encoding="utf-8") == "{broken"
+
+
+def test_backup_never_overwrites_and_returns_actual_path(tmp_path):
+    src = _write(tmp_path / "data.json", {"v": 1})
+    original = src.read_bytes()
+
+    first = sync._backup(src, "T1")
+    assert first == tmp_path / "data.json.bak.T1"
+    assert first.read_bytes() == original
+
+    # 相同 stamp 再次备份：不得覆盖第一份，使用新唯一名称并保存当前内容。
+    updated = json.dumps({"v": 2}).encode("utf-8")
+    src.write_bytes(updated)
+    second = sync._backup(src, "T1")
+
+    assert second is not None and second != first
+    assert first.read_bytes() == original
+    assert second.read_bytes() == updated
+
+    # 已存在的目标文件内容必须保持原样。
+    existing = tmp_path / "data.json.bak.T2"
+    existing.write_bytes(b"pre-existing")
+    third = sync._backup(src, "T2")
+
+    assert existing.read_bytes() == b"pre-existing"
+    assert third is not None and third != existing
+    assert third.read_bytes() == updated
+
+
+def test_migrate_and_prune_backup_paths_do_not_collide_on_same_stamp(tmp_path):
+    inv = _inventory(tmp_path)
+    acc = _access(tmp_path, {
+        "default::192.168.1.10:2000": _telnet("192.168.1.10", 2000),
+        "wsA::192.168.1.20:2000": _telnet("192.168.1.20", 2000, ws="wsA"),
+        "wsB::192.168.1.21:2000": _telnet("192.168.1.21", 2000, ws="wsB"),
+    })
+    inv_before = inv.read_bytes()
+    # 预置同名迁移备份，验证迁移也不覆盖。
+    occupied = tmp_path / "device_inventory.json.bak.T1"
+    occupied.write_bytes(b"old-migrate-backup")
+
+    migrated = sync.migrate_access(inv, acc, "default", stamp="T1")
+
+    assert migrated["ok"] is True
+    assert migrated["backup"] != str(occupied)
+    assert occupied.read_bytes() == b"old-migrate-backup"
+    assert Path(migrated["backup"]).read_bytes() == inv_before
+
+    acc_before_prune = acc.read_bytes()
+    pruned1 = sync.prune_access(acc, "default", stamp="T1")
+    assert pruned1["ok"] is True and pruned1["removed"] == 1
+    assert Path(pruned1["backup"]).read_bytes() == acc_before_prune
+
+    acc_before_prune2 = acc.read_bytes()
+    pruned2 = sync.prune_access(acc, "wsA", stamp="T1")
+    assert pruned2["ok"] is True and pruned2["removed"] == 1
+    assert pruned2["backup"] != pruned1["backup"]
+    assert Path(pruned1["backup"]).read_bytes() == acc_before_prune
+    assert Path(pruned2["backup"]).read_bytes() == acc_before_prune2
+    left = json.loads(acc.read_text(encoding="utf-8"))["devices"]
+    assert list(left) == ["wsB::192.168.1.21:2000"]
+
+
+def test_backup_failure_aborts_migrate_and_prune_without_touching_files(tmp_path, monkeypatch):
+    inv = _inventory(tmp_path)
+    acc = _access(tmp_path, {
+        "default::192.168.1.10:2000": _telnet("192.168.1.10", 2000),
+        "wsA::192.168.1.20:2000": _telnet("192.168.1.20", 2000, ws="wsA"),
+    })
+    inv_before = inv.read_bytes()
+    acc_before = acc.read_bytes()
+
+    def boom(path, stamp):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(sync, "_backup", boom)
+
+    migrated = sync.migrate_access(inv, acc, "default", stamp="T1")
+    assert migrated["ok"] is False
+    assert "disk full" in migrated["error"]
+    assert inv.read_bytes() == inv_before
+    assert acc.read_bytes() == acc_before
+
+    pruned = sync.prune_access(acc, "default", stamp="T1")
+    assert pruned["ok"] is False
+    assert "disk full" in pruned["error"]
+    assert acc.read_bytes() == acc_before
+
+
+def test_noop_migrate_and_prune_do_not_create_backups(tmp_path):
+    inv = _inventory(tmp_path, devices=[{"name": "SW1", "port": 2000}])
+    acc = _access(tmp_path, {
+        "default::192.168.1.10:2000": _telnet("192.168.1.10", 2000),
+    })
+    before_backups = [p for p in tmp_path.iterdir() if ".bak." in p.name]
+
+    migrated = sync.migrate_access(inv, acc, "default", stamp="NOOP")
+    assert migrated == {"ok": True, "added": [], "backup": ""}
+
+    pruned = sync.prune_access(acc, "ws-other", stamp="NOOP")
+    assert pruned == {"ok": True, "removed": 0, "backup": ""}
+    assert [p for p in tmp_path.iterdir() if ".bak." in p.name] == before_backups

@@ -67,11 +67,43 @@ def _atomic_write(path: Path, data: dict) -> None:
 
 
 def _backup(path: Path, stamp: str) -> Path | None:
-    """写前备份：同目录 `<原名>.bak.<时间戳>`，不删除、不覆盖已有备份。"""
+    """写前备份：同目录 `<原名>.bak.<时间戳>`，独占创建、不覆盖已有备份。
+
+    目标已存在时顺延 `<原名>.bak.<stamp>.1`、`.2`…，返回实际路径；
+    写入后才校验字节与写入前原文件一致，失败删除本次备份并抛错，
+    由调用方中止后续原文件写入。
+    """
     if not path.exists():
         return None
-    dst = path.with_name(f"{path.name}.bak.{stamp}")
-    dst.write_bytes(path.read_bytes())
+    src = path.read_bytes()
+    base = path.with_name(f"{path.name}.bak.{stamp}")
+    dst = base
+    index = 1
+    while True:
+        try:
+            with open(dst, "xb") as fh:
+                fh.write(src)
+                fh.flush()
+                os.fsync(fh.fileno())
+            break
+        except FileExistsError:
+            dst = path.with_name(f"{base.name}.{index}")
+            index += 1
+        except BaseException:
+            try:
+                dst.unlink()
+            except OSError:
+                pass
+            raise
+    try:
+        if dst.read_bytes() != src:
+            raise OSError(f"备份校验失败：{dst}")
+    except BaseException:
+        try:
+            dst.unlink()
+        except OSError:
+            pass
+        raise
     return dst
 
 
@@ -159,9 +191,17 @@ def migrate_access(inventory_path: Path, access_path: Path,
         added.append(c["port"])
     if not added:
         return {"ok": True, "added": [], "backup": ""}
-    backup = _backup(inventory_path, stamp)
+    try:
+        backup = _backup(inventory_path, stamp)
+    except Exception as e:  # noqa: BLE001  备份失败必须中止写入
+        return {"ok": False,
+                "error": f"备份台账失败：{type(e).__name__}: {e}"}
     inv["updated"] = datetime.now().strftime("%Y-%m-%d")
-    _atomic_write(inventory_path, inv)
+    try:
+        _atomic_write(inventory_path, inv)
+    except Exception as e:  # noqa: BLE001  写入失败明确报错
+        return {"ok": False,
+                "error": f"写入台账失败：{type(e).__name__}: {e}"}
     return {"ok": True, "added": sorted(added),
             "backup": str(backup) if backup else ""}
 
