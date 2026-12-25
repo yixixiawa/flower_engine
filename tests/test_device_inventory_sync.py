@@ -415,3 +415,96 @@ def test_noop_migrate_and_prune_do_not_create_backups(tmp_path):
     pruned = sync.prune_access(acc, "ws-other", stamp="NOOP")
     assert pruned == {"ok": True, "removed": 0, "backup": ""}
     assert [p for p in tmp_path.iterdir() if ".bak." in p.name] == before_backups
+
+
+def test_plan_and_migrate_use_explicit_host_when_inventory_host_empty(tmp_path):
+    inv = _inventory(tmp_path, host="",
+                     devices=[{"name": "OLD", "port": 1999}])
+    acc = _access(tmp_path, {
+        "default::192.168.1.10:2000": _telnet("192.168.1.10", 2000, name="SW1"),
+        "default::192.168.1.10:2001": _telnet("192.168.1.10", 2001, name="SW2"),
+    })
+    inv_before = inv.read_bytes()
+    acc_before = acc.read_bytes()
+
+    assert sync.plan(inv, acc, "default")["migrate_candidates"] == []
+    p = sync.plan(inv, acc, "default", host="192.168.1.10")
+    assert p["inventory_host"] == ""
+    assert p["effective_host"] == "192.168.1.10"
+    assert p["host_error"] == ""
+    assert [c["port"] for c in p["migrate_candidates"]] == [2000, 2001]
+    # 只读 plan 不写盘。
+    assert inv.read_bytes() == inv_before
+    assert acc.read_bytes() == acc_before
+
+    res = sync.migrate_access(inv, acc, "default", host="192.168.1.10",
+                              stamp="H1")
+    assert res["ok"] is True and res["added"] == [2000, 2001]
+    assert Path(res["backup"]).read_bytes() == inv_before
+    saved = json.loads(inv.read_text(encoding="utf-8"))
+    assert saved["host"] == "192.168.1.10"
+    assert [d["port"] for d in saved["devices"]] == [1999, 2000, 2001]
+    assert saved["devices"][0]["name"] == "OLD"
+    assert acc.read_bytes() == acc_before
+
+    again = sync.migrate_access(inv, acc, "default", host="192.168.1.10",
+                                stamp="H2")
+    assert again == {"ok": True, "added": [], "backup": ""}
+
+
+def test_migrate_access_accepts_matching_explicit_host(tmp_path):
+    inv = _inventory(tmp_path, host="192.168.1.10")
+    acc = _access(tmp_path, {
+        "default::192.168.1.10:2000": _telnet("192.168.1.10", 2000),
+    })
+
+    res = sync.migrate_access(inv, acc, "default", host="192.168.1.10",
+                              stamp="H1")
+
+    assert res["ok"] is True and res["added"] == [2000]
+    saved = json.loads(inv.read_text(encoding="utf-8"))
+    assert saved["host"] == "192.168.1.10"
+
+
+def test_migrate_access_rejects_explicit_host_conflict(tmp_path, capsys):
+    inv = _inventory(tmp_path, host="192.168.1.10")
+    acc = _access(tmp_path, {
+        "default::192.168.1.10:2000": _telnet("192.168.1.10", 2000),
+    })
+    before = inv.read_bytes(), acc.read_bytes()
+
+    p = sync.plan(inv, acc, "default", host="192.168.1.99")
+    assert "不一致" in p["host_error"]
+    assert p["migrate_candidates"] == []
+
+    res = sync.migrate_access(inv, acc, "default", host="192.168.1.99",
+                              stamp="H1")
+    assert res["ok"] is False and "不一致" in res["error"]
+    assert (inv.read_bytes(), acc.read_bytes()) == before
+
+    rc = sync.main(["--inventory", str(inv), "--access", str(acc),
+                    "--host", "192.168.1.99"])
+    assert rc == 1
+    assert "FAIL:" in capsys.readouterr().out
+    assert (inv.read_bytes(), acc.read_bytes()) == before
+
+
+def test_explicit_host_filters_candidates_and_rejects_multi_host_history(tmp_path):
+    inv = _inventory(tmp_path, host="")
+    acc = _access(tmp_path, {
+        "default::192.168.1.10:2000": _telnet("192.168.1.10", 2000),
+        "default::192.168.1.10:2001": _telnet("192.168.1.10", 2001),
+        "default::192.168.1.99:2000": _telnet("192.168.1.99", 2000),
+    })
+
+    p = sync.plan(inv, acc, "default", host="192.168.1.10")
+    assert [c["port"] for c in p["migrate_candidates"]] == [2000, 2001]
+    assert all(c["host"] == "192.168.1.10"
+               for c in p["migrate_candidates"])
+    assert set(p["access_hosts"]) == {"192.168.1.10", "192.168.1.99"}
+
+    before = inv.read_bytes()
+    res = sync.migrate_access(inv, acc, "default", host="192.168.1.10",
+                              stamp="M1")
+    assert res["ok"] is False and "多个 host" in res["error"]
+    assert inv.read_bytes() == before
