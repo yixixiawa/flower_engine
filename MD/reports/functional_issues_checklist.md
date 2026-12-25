@@ -7,7 +7,7 @@
 > 后续用户已授权将 P1-01/P1-02 纳入下一阶段，修复与复测结果见 §4；
 > 用户再授权 P2-01～04、P3-01～02 按同样方式整改，修复与复测记录见 §5；
 > FixPlan7 三项（P1-03/P2-05/P2-06）整改见 §7；P2-01/P2-02 环境处理与实测暴露的
-> P1-04（真实 LLM 调用回归）见 §8。
+> P1-04（真实 LLM 调用回归）见 §8；FixPlan8 设备库存/MCP 复审见 §9。
 
 ## 1. 总览
 
@@ -388,3 +388,84 @@
 - **复测**：`test_model_fallback.py + test_provider_fallback.py` 22 passed；
   `chat_once(...)` 返回 `ok=True / local / Qwen3.5-9B / '就绪'`；全量
   **1044 passed, 1 skipped**（53.51s，EXIT=0）。
+
+---
+
+## 9. 设备库存运维工具与 MCP 并发启动复审（2026-12-26）
+> 注：远端原新增为 §7，合并时本地已有 FixPlan 7 的 §7/§8，故顺延为 §9；FixPlan 8 对应引用已同步。
+
+> 审查基线：main 当前包含提交 cbb0d94583580261c31bae5155f3f651f76d7914。
+> 审查范围：tools/sync_device_inventory.py、core/device_registry.py、mcp_tools/client.py、相关测试与 .github/workflows/ci.yml。
+> 本节为代码审查登记，不代表问题已修复；未执行本地运行或真实设备验证。
+
+### 本轮结论
+
+- MCP 并发启动、失败隔离与服务端资源回收方向正确，保留现有实现。
+- 设备库存归档 CLI 存在跨进程并发写丢失风险，备份覆盖保护与代码注释不符。
+- 指定 --host 的迁移参数未参与候选生成，台账 host 为空时会得到空候选。
+- CI 的 sudo unshare 仍使用裸 python，此前解释器路径问题仍未闭环。
+- MCP 动态门禁覆盖、并发上限与模型 API 就绪检查列为后续完善项，不应与已确认的数据安全问题混为一谈。
+
+### P1-04：设备访问历史归档未使用统一跨进程文件锁
+
+- **状态**：待修复；代码路径已确认。
+- **位置**：tools/sync_device_inventory.py::prune_access()；写入方 core/device_registry.py::record_access()。
+- **证据**：record_access() 在 file_lock(ACCESS_PATH), _LOCK 内执行读取、合并和写入；prune_access() 则独立读取 device_access.json、过滤后直接 _atomic_write()，没有使用同一跨进程文件锁。
+- **风险场景**：归档进程读取旧数据后，另一个 MCP 子进程登记新设备并成功写入；归档进程再用旧快照覆盖文件，新登记记录会丢失。
+- **修改要求**：归档读取、过滤、备份和替换必须在与 record_access() 相同的跨进程锁协议内完成；同时确认锁的重入语义，避免持锁后调用再次获取同一把锁的辅助函数。
+- **验收**：使用多进程/独立进程模拟 record_access 与 prune_access 交错；归档目标工作区记录被移除，其他工作区记录保留，并发期间新登记记录不会丢失；异常退出不会留下半写文件。
+
+### P1-05：设备台账备份名称冲突时会覆盖旧备份
+
+- **状态**：待修复；代码路径已确认。
+- **位置**：tools/sync_device_inventory.py::_backup()；调用方 migrate_access()、prune_access()。
+- **证据**：当前目标名为 <原文件名>.bak.<stamp>，随后直接 dst.write_bytes(...)。同一 stamp 重复使用或时间戳粒度内重复执行时，会覆盖已存在的备份，与函数 docstring「不覆盖已有备份」不符。
+- **修改要求**：备份必须使用不会覆盖已有文件的创建方式（例如独占创建），冲突时生成新唯一名称；备份创建失败必须中止后续破坏性写入；返回实际备份路径。
+- **验收**：相同 stamp 连续执行两次不会覆盖第一份备份；原文件内容与每份备份内容可核对；模拟备份失败时原始数据文件保持不变。
+
+### P1-06：CI 网络隔离步骤仍使用裸 Python 解释器
+
+- **状态**：待修复；最新 workflow 源码仍存在风险。
+- **位置**：.github/workflows/ci.yml 中 sudo unshare -n -- sh -c 的离线测试步骤。
+- **证据**：隔离子 Shell 仍通过 exec python -m pytest -m offline -v 调用解释器，没有将 actions/setup-python 安装的解释器绝对路径传入。此前 Run 51585803985 日志曾出现 /usr/bin/python: No module named pytest。
+- **影响**：GitHub Actions 可能再次调用系统 Python，导致 pytest 未启动；这种失败不能计为测试用例失败或通过。
+- **修改要求**：在 sudo/unshare 前固定 command -v python 的绝对路径，传入隔离子 Shell 并使用该路径执行 pytest；保留 unshare -n 网络隔离，不得用关闭隔离、跳过测试或 || true 绕过。
+- **验收**：最新 push 对应的完整 CI 日志确认 Python 3.14.11 与预期 sys.executable 一致；pytest 实际启动并给出统计；后续命令安全网关步骤执行完成。
+
+### P2-07：--host 未参与设备迁移候选生成
+
+- **状态**：待修复；边界路径已确认。
+- **位置**：tools/sync_device_inventory.py::plan()、migrate_access()。
+- **证据**：migrate_access() 先调用 plan(inventory_path, access_path, workspace)，plan() 只按 entry.host == inventory.host 生成候选；之后才处理用户传入的 host。当 inventory 顶层 host 为空但用户明确传入 --host 时，候选在参数生效前已被过滤为空。
+- **修改要求**：先解析并验证有效 host，再将其传入候选规划；不要在候选生成后简单补写顶层 host。明确处理访问历史多 host、显式 host 与台账 host 不一致的情况。
+- **验收**：覆盖台账 host 为空且显式 --host、host 一致、host 冲突、多 host 访问历史、迁移幂等与迁移前后数据完整性。
+
+### P2-08：MCP 会话工具动态零副作用测试覆盖不足
+
+- **状态**：测试覆盖缺口；不是已确认的生产环境身份绕过。
+- **位置**：tests/test_mcp_session_gate.py。
+- **证据**：当前 SESSION_GATE_CASES 仅列出 12 个工具进行动态空身份副作用断言；AST 静态检查扫描声明 session 的工具并检查 require_session 字符串，无法证明门禁实际先于副作用执行。
+- **修改要求**：生成完整工具清单及副作用映射；为每个会话型工具增加动态空身份拒绝与副作用 spy/mock，无法统一测试的工具须记录不适用理由和等价验证。静态 AST 检查仅作为辅助。
+- **验收**：工具清单与动态测试矩阵一一对应；空身份时业务副作用计数为 0；可信 session 覆盖伪造 session 的既有测试继续通过。
+
+### P2-09：MCP 服务端并发启动没有可配置的并发上限
+
+- **状态**：优化建议，非当前已确认故障。
+- **位置**：mcp_tools/client.py::McpHub.__aenter__()、_load_tools()。
+- **证据**：当前通过 asyncio.gather(..., return_exceptions=True) 并发启动所有服务端。现有配置服务端数量为 9，尚无证据表明当前数量已造成资源问题。
+- **修改要求**：先确认服务端数量增长规划与实际资源瓶颈；只有存在明确需求时才引入可配置 semaphore/并发上限。保留失败隔离、超时、原始顺序和 AsyncExitStack 资源回收语义。
+- **验收**：并发峰值不超过配置值；失败服务端不阻断其他服务端；所有成功建立的资源在退出时释放；启动耗时有基准对比。
+
+### P3-03：实验环境检查仅探测模型服务 TCP 端口
+
+- **状态**：能力边界说明/可选增强，不是当前缺陷。
+- **位置**：tools/check_lab_env.py。
+- **证据**：当前对 llama-server 8080 与 Ollama 11434 进行端口可达性探测。TCP 端口开放只说明有服务监听，不能证明模型 API、模型加载或 Embedding 请求可用。
+- **修改要求**：如用户需要端到端就绪状态，再增加可配置 HTTP 健康检查、Ollama 模型列表/Embedding 能力检查；区分「端口可达」「API 可用」「指定模型可用」。不得在只读自检中擅自启动或修改服务。
+- **验收**：分别模拟端口关闭、端口开放但 HTTP 错误、API 正常但模型缺失、模型可用；输出状态清晰且退出码符合文档约定。
+
+### 审查边界与保留意见
+
+- MCP 并发启动本轮代码未发现需要立即回退的缺陷；不建议因缺少并发上限而否定当前实现。
+- device_registry.py 的访问登记与库存数据属于 workspace 级共享状态，不应机械拆成 session 级文件；本轮风险集中在归档工具与写入方未遵守同一跨进程锁协议。
+- 本轮只审查代码与测试，不代表已执行多进程竞态测试、真实 eNSP 设备验证或模型 API 端到端验证。
