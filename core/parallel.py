@@ -30,7 +30,7 @@ from core.providers import Provider, configured_providers, get_provider, vision_
 
 STRATEGIES = ("parallel", "cascade")
 
-SYNTHESIS_PROMPT = """你是 NetworkClaw 网络运维助手。下面是同一个问题分别交给多个模型得到的回答，
+SYNTHESIS_PROMPT = """你是 flower_engine 网络运维助手。下面是同一个问题分别交给多个模型得到的回答，
 请你综合成一份最终答案。
 
 【用户问题】

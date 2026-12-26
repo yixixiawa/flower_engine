@@ -1,4 +1,4 @@
-"""NetworkClaw 统一入口（一份代码，三种身份）。
+"""flower_engine 统一入口（一份代码，三种身份）。
 
 打包成 exe 后没有可用的 Python 解释器，于是让 exe 学会「复用自身」：
     NetworkClaw.exe                          → 打开桌面应用（GUI，默认）
@@ -49,7 +49,7 @@ from core.paths import (  # noqa: E402
     is_frozen,
 )
 
-APP_TITLE = "NetworkClaw"
+APP_TITLE = "flower_engine"
 
 
 def _fatal(exc: BaseException) -> int:
@@ -74,7 +74,7 @@ def _fatal(exc: BaseException) -> int:
 
             ctypes.windll.user32.MessageBoxW(
                 None,
-                f"NetworkClaw 启动失败：\n\n{type(exc).__name__}: {exc}\n\n"
+                f"flower_engine 启动失败：\n\n{type(exc).__name__}: {exc}\n\n"
                 f"详细信息已写入：\n{log_path}",
                 f"{APP_TITLE} 启动失败",
                 0x10,  # MB_ICONERROR

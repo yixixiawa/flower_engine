@@ -228,8 +228,13 @@ async def test_full_chain_identity_consistent(monkeypatch):
         def openai_tools(self):
             return [{"type": "function",
                      "function": {"name": "exec_telnet_command",
-                                  "parameters": {"type": "object",
-                                                 "properties": {}}}}]
+                                  "parameters": {
+                                      "type": "object",
+                                      "properties": {
+                                          "command": {"type": "string"},
+                                          "session": {"type": "string"},
+                                          "workspace_id": {"type": "string"},
+                                      }}}}]
 
         async def call_tool(self, name, args, *, session=""):
             seen["agent->mcp_session"] = session

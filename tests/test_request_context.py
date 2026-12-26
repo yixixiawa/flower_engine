@@ -18,14 +18,25 @@ from core.request_context import RequestContext
 
 
 class FakeHub:
-    """记录每次工具调用的 session/workspace 注入值与参数。"""
+    """记录每次工具调用的 session/workspace 注入值与参数。
 
-    def __init__(self):
+    props 模拟工具 schema 声明的参数：可信身份只能注入声明过的键，
+    否则 FastMCP/pydantic 会报 Unexpected keyword argument（真实回归）。
+    """
+
+    def __init__(self, name="exec_telnet_command", props=None):
+        self.name = name
+        self.props = (list(props) if props is not None
+                      else ["command", "session", "workspace_id"])
         self.calls = []
 
     def openai_tools(self):
         return [{"type": "function",
-                 "function": {"name": "exec_telnet_command", "parameters": {}}}]
+                 "function": {"name": self.name,
+                              "parameters": {
+                                  "type": "object",
+                                  "properties": {p: {"type": "string"}
+                                                 for p in self.props}}}}]
 
     async def call_tool(self, name, args, session=None):
         self.calls.append({"name": name, "args": dict(args), "session": session})
@@ -43,9 +54,9 @@ class FakeResult:
         self.usage = {}
 
 
-def _tool_call(args, call_id="c1"):
+def _tool_call(args, call_id="c1", name="exec_telnet_command"):
     return {"id": call_id, "type": "function",
-            "function": {"name": "exec_telnet_command",
+            "function": {"name": name,
                          "arguments": json.dumps(args, ensure_ascii=False)}}
 
 
@@ -273,3 +284,51 @@ def test_route_snapshot_is_frozen_inside_request_context():
     assert ctx.as_dict()["route"]["cloud_allowed"] is False
     with pytest.raises(dataclasses.FrozenInstanceError):
         ctx.route = None  # type: ignore[misc]
+
+
+@pytest.mark.anyio
+async def test_identity_not_injected_into_tools_without_declared_params(patch_llm):
+    """回归：工具 schema 未声明 session/workspace_id 时不得注入。
+
+    真实故障：analyze_topology_image(image_path, question)、list_serial_ports()
+    不接收身份参数，但 agent 曾无条件叠加 session/workspace_id，FastMCP/pydantic
+    对每次调用报 "Unexpected keyword argument"，导致识图/串口/拓扑快照类工具
+    全部不可用。可信身份仍通过 call_tool(session=...) 传递，但参数体只保留
+    模型给的工具自身参数。
+    """
+    patch_llm([
+        FakeResult(content="", tool_calls=[
+            _tool_call({"image_path": "data/pasted_images/topo.png", "question": "识别拓扑",
+                        "session": "模型伪造", "workspace_id": "伪造ws"},
+                       name="analyze_topology_image")]),
+        FakeResult(content="识图完成"),
+    ])
+    hub = FakeHub(name="analyze_topology_image", props=["image_path", "question"])
+    ctx = RequestContext.create(session="A", workspace_id="ws-a")
+    try:
+        assert await run_agent("识别拓扑图", hub, context=ctx) == "识图完成"
+        assert hub.calls[0]["args"] == {"image_path": "data/pasted_images/topo.png",
+                                        "question": "识别拓扑"}
+        assert hub.calls[0]["session"] == "A", "冻结身份仍通过 call_tool 的 session 传递"
+    finally:
+        ctx.release()
+
+
+@pytest.mark.anyio
+async def test_identity_overrides_forged_values_only_in_declared_args(patch_llm):
+    """工具声明了 session 时覆盖模型伪造值；未声明 workspace_id 时不擅自添加。"""
+    patch_llm([
+        FakeResult(content="", tool_calls=[
+            _tool_call({"command": "display version", "session": "伪造"},
+                       name="exec_telnet_command")]),
+        FakeResult(content="完成"),
+    ])
+    hub = FakeHub(props=["command", "session"])
+    ctx = RequestContext.create(session="A", workspace_id="ws-a")
+    try:
+        assert await run_agent("查版本", hub, context=ctx) == "完成"
+        assert hub.calls[0]["args"] == {"command": "display version", "session": "A",
+                                        "session_mode": "agent"}
+        assert hub.calls[0]["session"] == "A"
+    finally:
+        ctx.release()

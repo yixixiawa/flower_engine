@@ -1,0 +1,4 @@
+正在启动 llama-server（加载模型可能需要一些时间）...
+已启用图像识别（--mmproj mmproj-BF16.gguf）
+llama-server 已就绪
+LLAMA_STARTED 28072

@@ -1,0 +1,89 @@
+{
+  "cycles": [
+    {
+      "connect_seconds": 2.27,
+      "servers": [
+        "knowledge",
+        "device-serial",
+        "device-telnet",
+        "device-manual",
+        "data-report",
+        "topology",
+        "topology-analysis",
+        "vision",
+        "workflow"
+      ],
+      "failed": [],
+      "tool_count": 33,
+      "refresh_seconds": 0.01,
+      "p3_01_empty_identity": {
+        "analyze_device_impact": "缺少会话标识：调用工具 analyze_device_impact 必须绑定具体会话（session 由客户端可信注入），不能回退到当前对话、default 或全局路径；留空语义仅供显式 CLI 与展示层使用。",
+        "analyze_link_impact": "缺少会话标识：调用工具 analyze_link_impact 必须绑定具体会话（session 由客户端可信注入），不能回退到当前对话、default 或全局路径；留空语义仅供显式 CLI 与展示层使用。",
+        "find_network_path": "缺少会话标识：调用工具 find_network_path 必须绑定具体会话（session 由客户端可信注入），不能回退到当前对话、default 或全局路径；留空语义仅供显式 CLI 与展示层使用。"
+      },
+      "p1_regression_empty_identity": {
+        "workflow_report_overview": "缺少会话标识：调用工具 workflow_report_overview 必须绑定具体会话（session 由客户端可信注入），不能回退到当前对话、default 或全局路径；留空语义仅供显式 CLI 与展示层使用。",
+        "export_workflow_report": "缺少会话标识：调用工具 export_workflow_report 必须绑定具体会话（session 由客户端可信注入），不能回退到当前对话、default 或全局路径；留空语义仅供显式 CLI 与展示层使用。",
+        "list_device_manuals": "缺少会话标识：调用工具 list_device_manuals 必须绑定具体会话（session 由客户端可信注入），不能回退到当前对话、default 或全局路径；留空语义仅供显式 CLI 与展示层使用。"
+      },
+      "list_device_manuals_with_session": "设备共 25 台（种子台账 0 台 / 访问登记 25 台，去重后 25 台），本会话已建档 0 台（会话 verify-realc-01（非当前会话），目录 session/verify-realc-01/skill/）："
+    },
+    {
+      "connect_seconds": 2.79,
+      "servers": [
+        "knowledge",
+        "device-serial",
+        "device-telnet",
+        "device-manual",
+        "data-report",
+        "topology",
+        "topology-analysis",
+        "vision",
+        "workflow"
+      ],
+      "failed": [],
+      "tool_count": 33,
+      "refresh_seconds": 0.01,
+      "p3_01_empty_identity": {
+        "analyze_device_impact": "缺少会话标识：调用工具 analyze_device_impact 必须绑定具体会话（session 由客户端可信注入），不能回退到当前对话、default 或全局路径；留空语义仅供显式 CLI 与展示层使用。",
+        "analyze_link_impact": "缺少会话标识：调用工具 analyze_link_impact 必须绑定具体会话（session 由客户端可信注入），不能回退到当前对话、default 或全局路径；留空语义仅供显式 CLI 与展示层使用。",
+        "find_network_path": "缺少会话标识：调用工具 find_network_path 必须绑定具体会话（session 由客户端可信注入），不能回退到当前对话、default 或全局路径；留空语义仅供显式 CLI 与展示层使用。"
+      },
+      "p1_regression_empty_identity": {
+        "workflow_report_overview": "缺少会话标识：调用工具 workflow_report_overview 必须绑定具体会话（session 由客户端可信注入），不能回退到当前对话、default 或全局路径；留空语义仅供显式 CLI 与展示层使用。",
+        "export_workflow_report": "缺少会话标识：调用工具 export_workflow_report 必须绑定具体会话（session 由客户端可信注入），不能回退到当前对话、default 或全局路径；留空语义仅供显式 CLI 与展示层使用。",
+        "list_device_manuals": "缺少会话标识：调用工具 list_device_manuals 必须绑定具体会话（session 由客户端可信注入），不能回退到当前对话、default 或全局路径；留空语义仅供显式 CLI 与展示层使用。"
+      },
+      "list_device_manuals_with_session": "设备共 25 台（种子台账 0 台 / 访问登记 25 台，去重后 25 台），本会话已建档 0 台（会话 verify-realc-01（非当前会话），目录 session/verify-realc-01/skill/）："
+    },
+    {
+      "connect_seconds": 2.78,
+      "servers": [
+        "knowledge",
+        "device-serial",
+        "device-telnet",
+        "device-manual",
+        "data-report",
+        "topology",
+        "topology-analysis",
+        "vision",
+        "workflow"
+      ],
+      "failed": [],
+      "tool_count": 33,
+      "refresh_seconds": 0.01,
+      "p3_01_empty_identity": {
+        "analyze_device_impact": "缺少会话标识：调用工具 analyze_device_impact 必须绑定具体会话（session 由客户端可信注入），不能回退到当前对话、default 或全局路径；留空语义仅供显式 CLI 与展示层使用。",
+        "analyze_link_impact": "缺少会话标识：调用工具 analyze_link_impact 必须绑定具体会话（session 由客户端可信注入），不能回退到当前对话、default 或全局路径；留空语义仅供显式 CLI 与展示层使用。",
+        "find_network_path": "缺少会话标识：调用工具 find_network_path 必须绑定具体会话（session 由客户端可信注入），不能回退到当前对话、default 或全局路径；留空语义仅供显式 CLI 与展示层使用。"
+      },
+      "p1_regression_empty_identity": {
+        "workflow_report_overview": "缺少会话标识：调用工具 workflow_report_overview 必须绑定具体会话（session 由客户端可信注入），不能回退到当前对话、default 或全局路径；留空语义仅供显式 CLI 与展示层使用。",
+        "export_workflow_report": "缺少会话标识：调用工具 export_workflow_report 必须绑定具体会话（session 由客户端可信注入），不能回退到当前对话、default 或全局路径；留空语义仅供显式 CLI 与展示层使用。",
+        "list_device_manuals": "缺少会话标识：调用工具 list_device_manuals 必须绑定具体会话（session 由客户端可信注入），不能回退到当前对话、default 或全局路径；留空语义仅供显式 CLI 与展示层使用。"
+      },
+      "list_device_manuals_with_session": "设备共 25 台（种子台账 0 台 / 访问登记 25 台，去重后 25 台），本会话已建档 0 台（会话 verify-realc-01（非当前会话），目录 session/verify-realc-01/skill/）："
+    }
+  ],
+  "best_connect_seconds": 2.27
+}

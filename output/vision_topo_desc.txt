@@ -1,0 +1,38 @@
+1. **拓扑概览**：
+   - **设备总数**：约 25 台（含路由器、交换机、防火墙、PC、服务器）。
+   - **分层结构**：
+     - **核心层**：SW1（核心交换机）。
+     - **汇聚/接入层**：LSW1, LSW2, LSW3, LSW4, LSW6, LSW9, LSW10, LSW8。
+     - **出口/边界层**：AR11, ISP3, ISP4, ISP5, FW2。
+     - **终端/服务器**：PC1-PC9, Server1, Server2, Client1。
+
+2. **设备清单**：
+   - **路由器 (Router)**：AR11, AR1-50, ISP3, ISP4, ISP5, LSP1, LSP2, LSP3。
+   - **交换机 (Switch)**：SW1, LSW1, LSW2, LSW3, LSW4, LSW6, LSW8, LSW9, LSW10。
+   - **防火墙 (Firewall)**：FW2。
+   - **PC/终端**：PC1, PC2, PC3, PC4, PC5, PC7, PC8, PC9, Client1。
+   - **服务器 (Server)**：Server1, Server2。
+
+3. **连接关系**：
+   - **PC5** (Ethernet 0/0/1) ↔ **LSW8** (Ethernet 0/0/1)
+   - **LSW8** (Ethernet 0/0/2) ↔ **FW2** (GE 0/0/1)
+   - **FW2** (GE 0/0/2) ↔ **LSP2** (GE 0/0/0)
+   - **LSP2** (GE 0/0/1) ↔ **ISP3** (GE 0/0/1)
+   - **ISP3** (GE 0/0/2) ↔ **AR1-70** (GE 0/0/0)
+   - **AR1-70** (GE 0/0/1) ↔ **LSW9** (Ethernet 0/0/1)
+   - **LSW9** (Ethernet 0/0/2) ↔ **Client1** (Ethernet 0/0/0)
+   - **PC7** (Ethernet 0/0/1) ↔ **LSW10** (Ethernet 0/0/2)
+   - **LSW10** (Ethernet 0/0/1) ↔ **AR1-50** (GE 0/0/1)
+   - **AR1-50** (GE 0/0/0) ↔ **ISP5** (GE 0/0/0)
+   - **ISP5** (GE 0/0/1) ↔ **LSP1** (GE 0/0/2)
+   - **LSP1** (GE 0/0/1) ↔ **SW1** (GE 0/0/5)
+   - **LSP1** (GE 0/0/0) ↔ **LSP3** (GE 0/0/1)
+   - **LSP3** (GE 0/0/0) ↔ **ISP4** (GE 0/0/1)
+   - **ISP4** (GE 0/0/2) ↔ **LSP2** (GE 0/0/2)
+   - **LSP2** (GE 0/0/0) ↔ **LSP1** (GE 0/0/2)
+   - **LSP1** (GE 0/0/0) ↔ **LSP3** (GE 0/0/2)
+   - **LSP1** (GE 0/0/0) ↔ **SW1** (GE 0/0/6)
+   - **LSP3** (GE 0/0/0) ↔ **SW1** (GE 0/0/3)
+   - **AR11** (Ethernet 0/0/0) ↔ **SW1** (GE 0/0/0)
+   - **AR11** (Ethernet 0/0/1) ↔ **PC8** (Ethernet 0/0/1)
+   - **SW1** (GE 0/0/1) ↔ **LSW

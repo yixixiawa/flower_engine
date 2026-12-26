@@ -318,7 +318,15 @@ class McpHub:
             return f"服务端 {server} 未连接，无法调用 {name}"
         call_args = dict(arguments or {})
         schema = next((t["input_schema"] for t in self._tools if t["name"] == name), {})
-        if "session" in (schema.get("properties") or {}):
+        props = schema.get("properties") or {}
+        # 工具 schema 未声明的身份键一律剔除：模型伪造的 session/workspace_id
+        # 若透传到 FastMCP，会被 pydantic 判为 Unexpected keyword argument，
+        # 导致 analyze_topology_image / list_serial_ports 等无 session 参数的
+        # 工具必然调用失败（实测故障）。
+        for key in ("session", "workspace_id"):
+            if key not in props:
+                call_args.pop(key, None)
+        if "session" in props:
             # 【可信侧强制覆盖】凡带 session 参数的工具，模型在 args 里伪造的
             # session 一律丢弃，只用调用方传入的可信 session：
             #  · 写操作（命令执行、手册沉淀）据此把记录落到正确会话；

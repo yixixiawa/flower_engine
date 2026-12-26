@@ -1,0 +1,21 @@
+2000 | sysname SRG | VRP WVSP Software Version VRPV500R003C07
+2001 | sysname Huawei | VRP (R) software, Version 5.110 (S5700 V200R001C00)
+2002 | ERR | DeviceError: 登录后未识别到设备提示符（可能需要用户名/密码，或设备开启了其他认证方式）。设备回显片段：''
+2003 | sysname Huawei | VRP (R) software, Version 5.110 (S3700 V200R001C00)
+2004 | sysname Huawei | VRP (R) software, Version 5.110 (S3700 V200R001C00)
+2005 | sysname Huawei | VRP (R) software, Version 5.110 (S3700 V200R001C00)
+2006 | sysname Huawei | VRP (R) software, Version 5.110 (S3700 V200R001C00)
+2007 | sysname Huawei | VRP (R) software, Version 5.110 (S3700 V200R001C00)
+2008 |  | VRP (R) software, Version 5.130 (AR2200 V200R003C00)
+2009 |  | VRP (R) software, Version 5.130 (AR2200 V200R003C00)
+2010 | sysname SRG | VRP WVSP Software Version VRPV500R003C07
+2011 | sysname Huawei | VRP (R) software, Version 5.110 (S3700 V200R001C00)
+2012 | sysname Huawei | VRP (R) software, Version 5.110 (eNSP V100R001C00)
+2013 |  | VRP (R) software, Version 5.130 (AR2200 V200R003C00)
+2014 |  | VRP (R) software, Version 5.130 (AR2200 V200R003C00)
+2015 | sysname Huawei | VRP (R) software, Version 5.110 (S3700 V200R001C00)
+2016 |  | VRP (R) software, Version 5.130 (AR2200 V200R003C00)
+2017 |  | VRP (R) software, Version 5.130 (AR2200 V200R003C00)
+2018 |  | VRP (R) software, Version 5.130 (AR2200 V200R003C00)
+2019 | sysname Huawei | VRP (R) software, Version 5.110 (S3700 V200R001C00)
+2020 | sysname Huawei | VRP (R) software, Version 5.110 (eNSP V100R001C00)

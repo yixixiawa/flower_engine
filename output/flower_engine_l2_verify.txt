@@ -1,0 +1,423 @@
+===== 2001 =====
+[已执行] 192.168.183.151:2001 执行：display port vlan
+———— 回显 ————
+$ display port vlan
+Port                    Link Type    PVID  Trunk VLAN List
+-------------------------------------------------------------------------------
+GigabitEthernet0/0/1    trunk        1     1 10 20 30 40 100
+GigabitEthernet0/0/2    hybrid       1     -                                   
+GigabitEthernet0/0/3    trunk        1     1 10 20 30 40 100
+GigabitEthernet0/0/4    trunk        1     1 10 20 30 40 100
+GigabitEthernet0/0/5    trunk        1     1 10 20 30 40 100
+GigabitEthernet0/0/6    hybrid       1     -                                   
+GigabitEthernet0/0/7    trunk        1     1 10 20 30 40 100
+GigabitEthernet0/0/8    hybrid       1     -                                   
+GigabitEthernet0/0/9    hybrid       1     -                                   
+GigabitEthernet0/0/10   hybrid       1     -                                   
+GigabitEthernet0/0/11   hybrid       1     -                                   
+GigabitEthernet0/0/12   hybrid       1     -                                   
+GigabitEthernet0/0/13   hybrid       1     -                                   
+GigabitEthernet0/0/14   hybrid       1     -                                   
+GigabitEthernet0/0/15   hybrid       1     -                                   
+GigabitEthernet0/0/16   hybrid       1     -                                   
+GigabitEthernet0/0/17   hybrid       1     -                                   
+GigabitEthernet0/0/18   hybrid       1     -                                   
+GigabitEthernet0/0/19   hybrid       1     -                                   
+GigabitEthernet0/0/20   hybrid       1     -                                   
+GigabitEthernet0/0/21   hybrid       1     -                                   
+GigabitEthernet0/0/22   hybrid       1     -                                   
+GigabitEthernet0/0/23   hybrid       1     -                                   
+GigabitEthernet0/0/24   hybrid       1     -
+（已记入 1/1 条历史）
+===== 2002 =====
+[已执行] 192.168.183.151:2002 执行：display port vlan
+———— 回显 ————
+$ display port vlan
+Port                    Link Type    PVID  Trunk VLAN List
+-------------------------------------------------------------------------------
+GigabitEthernet0/0/1    trunk        1     1 10 20 30 40 100
+GigabitEthernet0/0/2    hybrid       1     -                                   
+GigabitEthernet0/0/3    trunk        1     1 10 20 30 40 100
+GigabitEthernet0/0/4    trunk        1     1 10 20 30 40 100
+GigabitEthernet0/0/5    trunk        1     1 10 20 30 40 100
+GigabitEthernet0/0/6    hybrid       1     -                                   
+GigabitEthernet0/0/7    trunk        1     1 10 20 30 40 100
+GigabitEthernet0/0/8    hybrid       1     -                                   
+GigabitEthernet0/0/9    hybrid       1     -                                   
+GigabitEthernet0/0/10   hybrid       1     -                                   
+GigabitEthernet0/0/11   hybrid       1     -                                   
+GigabitEthernet0/0/12   hybrid       1     -                                   
+GigabitEthernet0/0/13   hybrid       1     -                                   
+GigabitEthernet0/0/14   hybrid       1     -                                   
+GigabitEthernet0/0/15   hybrid       1     -                                   
+GigabitEthernet0/0/16   hybrid       1     -                                   
+GigabitEthernet0/0/17   hybrid       1     -                                   
+GigabitEthernet0/0/18   hybrid       1     -                                   
+GigabitEthernet0/0/19   hybrid       1     -                                   
+GigabitEthernet0/0/20   hybrid       1     -                                   
+GigabitEthernet0/0/21   hybrid       1     -                                   
+GigabitEthernet0/0/22   hybrid       1     -                                   
+GigabitEthernet0/0/23   hybrid       1     -                                   
+GigabitEthernet0/0/24   hybrid       1     -
+（已记入 1/1 条历史）
+===== 2003 =====
+[已执行] 192.168.183.151:2003 执行：display port vlan
+———— 回显 ————
+$ display port vlan
+Port                    Link Type    PVID  Trunk VLAN List
+-------------------------------------------------------------------------------
+Ethernet0/0/1           trunk        1     1 10
+Ethernet0/0/2           trunk        1     1 10
+Ethernet0/0/3           access       10    -                                   
+Ethernet0/0/4           hybrid       1     -                                   
+Ethernet0/0/5           hybrid       1     -                                   
+Ethernet0/0/6           hybrid       1     -                                   
+Ethernet0/0/7           hybrid       1     -                                   
+Ethernet0/0/8           hybrid       1     -                                   
+Ethernet0/0/9           hybrid       1     -                                   
+Ethernet0/0/10          hybrid       1     -                                   
+Ethernet0/0/11          hybrid       1     -                                   
+Ethernet0/0/12          hybrid       1     -                                   
+Ethernet0/0/13          hybrid       1     -                                   
+Ethernet0/0/14          hybrid       1     -                                   
+Ethernet0/0/15          hybrid       1     -                                   
+Ethernet0/0/16          hybrid       1     -                                   
+Ethernet0/0/17          hybrid       1     -                                   
+Ethernet0/0/18          hybrid       1     -                                   
+Ethernet0/0/19          hybrid       1     -                                   
+Ethernet0/0/20          hybrid       1     -                                   
+Ethernet0/0/21          hybrid       1     -                                   
+Ethernet0/0/22          hybrid       1     -                                   
+GigabitEthernet0/0/1    hybrid       1     -                                   
+GigabitEthernet0/0/2    hybrid       1     -
+（已记入 1/1 条历史）
+===== 2004 =====
+[已执行] 192.168.183.151:2004 执行：display port vlan
+———— 回显 ————
+$ display port vlan
+Port                    Link Type    PVID  Trunk VLAN List
+-------------------------------------------------------------------------------
+Ethernet0/0/1           trunk        1     1 20
+Ethernet0/0/2           trunk        1     1 20
+Ethernet0/0/3           access       20    -                                   
+Ethernet0/0/4           hybrid       1     -                                   
+Ethernet0/0/5           hybrid       1     -                                   
+Ethernet0/0/6           hybrid       1     -                                   
+Ethernet0/0/7           hybrid       1     -                                   
+Ethernet0/0/8           hybrid       1     -                                   
+Ethernet0/0/9           hybrid       1     -                                   
+Ethernet0/0/10          hybrid       1     -                                   
+Ethernet0/0/11          hybrid       1     -                                   
+Ethernet0/0/12          hybrid       1     -                                   
+Ethernet0/0/13          hybrid       1     -                                   
+Ethernet0/0/14          hybrid       1     -                                   
+Ethernet0/0/15          hybrid       1     -                                   
+Ethernet0/0/16          hybrid       1     -                                   
+Ethernet0/0/17          hybrid       1     -                                   
+Ethernet0/0/18          hybrid       1     -                                   
+Ethernet0/0/19          hybrid       1     -                                   
+Ethernet0/0/20          hybrid       1     -                                   
+Ethernet0/0/21          hybrid       1     -                                   
+Ethernet0/0/22          hybrid       1     -                                   
+GigabitEthernet0/0/1    hybrid       1     -                                   
+GigabitEthernet0/0/2    hybrid       1     -
+（已记入 1/1 条历史）
+===== 2005 =====
+[已执行] 192.168.183.151:2005 执行：display port vlan
+———— 回显 ————
+$ display port vlan
+Port                    Link Type    PVID  Trunk VLAN List
+-------------------------------------------------------------------------------
+Ethernet0/0/1           trunk        1     1 30
+Ethernet0/0/2           trunk        1     1 30
+Ethernet0/0/3           access       30    -                                   
+Ethernet0/0/4           hybrid       1     -                                   
+Ethernet0/0/5           hybrid       1     -                                   
+Ethernet0/0/6           hybrid       1     -                                   
+Ethernet0/0/7           hybrid       1     -                                   
+Ethernet0/0/8           hybrid       1     -                                   
+Ethernet0/0/9           hybrid       1     -                                   
+Ethernet0/0/10          hybrid       1     -                                   
+Ethernet0/0/11          hybrid       1     -                                   
+Ethernet0/0/12          hybrid       1     -                                   
+Ethernet0/0/13          hybrid       1     -                                   
+Ethernet0/0/14          hybrid       1     -                                   
+Ethernet0/0/15          hybrid       1     -                                   
+Ethernet0/0/16          hybrid       1     -                                   
+Ethernet0/0/17          hybrid       1     -                                   
+Ethernet0/0/18          hybrid       1     -                                   
+Ethernet0/0/19          hybrid       1     -                                   
+Ethernet0/0/20          hybrid       1     -                                   
+Ethernet0/0/21          hybrid       1     -                                   
+Ethernet0/0/22          hybrid       1     -                                   
+GigabitEthernet0/0/1    hybrid       1     -                                   
+GigabitEthernet0/0/2    hybrid       1     -
+（已记入 1/1 条历史）
+===== 2006 =====
+[已执行] 192.168.183.151:2006 执行：display port vlan
+———— 回显 ————
+$ display port vlan
+Port                    Link Type    PVID  Trunk VLAN List
+-------------------------------------------------------------------------------
+Ethernet0/0/1           trunk        1     1 40
+Ethernet0/0/2           trunk        1     1 40
+Ethernet0/0/3           access       40    -                                   
+Ethernet0/0/4           hybrid       1     -                                   
+Ethernet0/0/5           hybrid       1     -                                   
+Ethernet0/0/6           hybrid       1     -                                   
+Ethernet0/0/7           hybrid       1     -                                   
+Ethernet0/0/8           hybrid       1     -                                   
+Ethernet0/0/9           hybrid       1     -                                   
+Ethernet0/0/10          hybrid       1     -                                   
+Ethernet0/0/11          hybrid       1     -                                   
+Ethernet0/0/12          hybrid       1     -                                   
+Ethernet0/0/13          hybrid       1     -                                   
+Ethernet0/0/14          hybrid       1     -                                   
+Ethernet0/0/15          hybrid       1     -                                   
+Ethernet0/0/16          hybrid       1     -                                   
+Ethernet0/0/17          hybrid       1     -                                   
+Ethernet0/0/18          hybrid       1     -                                   
+Ethernet0/0/19          hybrid       1     -                                   
+Ethernet0/0/20          hybrid       1     -                                   
+Ethernet0/0/21          hybrid       1     -                                   
+Ethernet0/0/22          hybrid       1     -                                   
+GigabitEthernet0/0/1    hybrid       1     -                                   
+GigabitEthernet0/0/2    hybrid       1     -
+（已记入 1/1 条历史）
+===== 2007 =====
+[已执行] 192.168.183.151:2007 执行：display port vlan
+———— 回显 ————
+$ display port vlan
+Port                    Link Type    PVID  Trunk VLAN List
+-------------------------------------------------------------------------------
+Ethernet0/0/1           access       100   -                                   
+Ethernet0/0/2           access       100   -                                   
+Ethernet0/0/3           trunk        1     1 100
+Ethernet0/0/4           trunk        1     1 100
+Ethernet0/0/5           hybrid       1     -                                   
+Ethernet0/0/6           hybrid       1     -                                   
+Ethernet0/0/7           hybrid       1     -                                   
+Ethernet0/0/8           hybrid       1     -                                   
+Ethernet0/0/9           hybrid       1     -                                   
+Ethernet0/0/10          hybrid       1     -                                   
+Ethernet0/0/11          hybrid       1     -                                   
+Ethernet0/0/12          hybrid       1     -                                   
+Ethernet0/0/13          hybrid       1     -                                   
+Ethernet0/0/14          hybrid       1     -                                   
+Ethernet0/0/15          hybrid       1     -                                   
+Ethernet0/0/16          hybrid       1     -                                   
+Ethernet0/0/17          hybrid       1     -                                   
+Ethernet0/0/18          hybrid       1     -                                   
+Ethernet0/0/19          hybrid       1     -                                   
+Ethernet0/0/20          hybrid       1     -                                   
+Ethernet0/0/21          hybrid       1     -                                   
+Ethernet0/0/22          hybrid       1     -                                   
+GigabitEthernet0/0/1    hybrid       1     -                                   
+GigabitEthernet0/0/2    hybrid       1     -
+（已记入 1/1 条历史）
+
+{
+ "2001": {
+  "sysname": "sysname LSW1",
+  "ports": [
+   "GigabitEthernet0/0/1 trunk pvid=1 1 10 20 30 40 100",
+   "GigabitEthernet0/0/2 hybrid pvid=1 -",
+   "GigabitEthernet0/0/3 trunk pvid=1 1 10 20 30 40 100",
+   "GigabitEthernet0/0/4 trunk pvid=1 1 10 20 30 40 100",
+   "GigabitEthernet0/0/5 trunk pvid=1 1 10 20 30 40 100",
+   "GigabitEthernet0/0/6 hybrid pvid=1 -",
+   "GigabitEthernet0/0/7 trunk pvid=1 1 10 20 30 40 100",
+   "GigabitEthernet0/0/8 hybrid pvid=1 -",
+   "GigabitEthernet0/0/9 hybrid pvid=1 -",
+   "GigabitEthernet0/0/10 hybrid pvid=1 -",
+   "GigabitEthernet0/0/11 hybrid pvid=1 -",
+   "GigabitEthernet0/0/12 hybrid pvid=1 -",
+   "GigabitEthernet0/0/13 hybrid pvid=1 -",
+   "GigabitEthernet0/0/14 hybrid pvid=1 -",
+   "GigabitEthernet0/0/15 hybrid pvid=1 -",
+   "GigabitEthernet0/0/16 hybrid pvid=1 -",
+   "GigabitEthernet0/0/17 hybrid pvid=1 -",
+   "GigabitEthernet0/0/18 hybrid pvid=1 -",
+   "GigabitEthernet0/0/19 hybrid pvid=1 -",
+   "GigabitEthernet0/0/20 hybrid pvid=1 -",
+   "GigabitEthernet0/0/21 hybrid pvid=1 -",
+   "GigabitEthernet0/0/22 hybrid pvid=1 -",
+   "GigabitEthernet0/0/23 hybrid pvid=1 -",
+   "GigabitEthernet0/0/24 hybrid pvid=1 -"
+  ]
+ },
+ "2002": {
+  "sysname": "sysname LSW2",
+  "ports": [
+   "GigabitEthernet0/0/1 trunk pvid=1 1 10 20 30 40 100",
+   "GigabitEthernet0/0/2 hybrid pvid=1 -",
+   "GigabitEthernet0/0/3 trunk pvid=1 1 10 20 30 40 100",
+   "GigabitEthernet0/0/4 trunk pvid=1 1 10 20 30 40 100",
+   "GigabitEthernet0/0/5 trunk pvid=1 1 10 20 30 40 100",
+   "GigabitEthernet0/0/6 hybrid pvid=1 -",
+   "GigabitEthernet0/0/7 trunk pvid=1 1 10 20 30 40 100",
+   "GigabitEthernet0/0/8 hybrid pvid=1 -",
+   "GigabitEthernet0/0/9 hybrid pvid=1 -",
+   "GigabitEthernet0/0/10 hybrid pvid=1 -",
+   "GigabitEthernet0/0/11 hybrid pvid=1 -",
+   "GigabitEthernet0/0/12 hybrid pvid=1 -",
+   "GigabitEthernet0/0/13 hybrid pvid=1 -",
+   "GigabitEthernet0/0/14 hybrid pvid=1 -",
+   "GigabitEthernet0/0/15 hybrid pvid=1 -",
+   "GigabitEthernet0/0/16 hybrid pvid=1 -",
+   "GigabitEthernet0/0/17 hybrid pvid=1 -",
+   "GigabitEthernet0/0/18 hybrid pvid=1 -",
+   "GigabitEthernet0/0/19 hybrid pvid=1 -",
+   "GigabitEthernet0/0/20 hybrid pvid=1 -",
+   "GigabitEthernet0/0/21 hybrid pvid=1 -",
+   "GigabitEthernet0/0/22 hybrid pvid=1 -",
+   "GigabitEthernet0/0/23 hybrid pvid=1 -",
+   "GigabitEthernet0/0/24 hybrid pvid=1 -"
+  ]
+ },
+ "2003": {
+  "sysname": "sysname LSW3",
+  "ports": [
+   "Ethernet0/0/1 trunk pvid=1 1 10",
+   "Ethernet0/0/2 trunk pvid=1 1 10",
+   "Ethernet0/0/3 access pvid=10 -",
+   "Ethernet0/0/4 hybrid pvid=1 -",
+   "Ethernet0/0/5 hybrid pvid=1 -",
+   "Ethernet0/0/6 hybrid pvid=1 -",
+   "Ethernet0/0/7 hybrid pvid=1 -",
+   "Ethernet0/0/8 hybrid pvid=1 -",
+   "Ethernet0/0/9 hybrid pvid=1 -",
+   "Ethernet0/0/10 hybrid pvid=1 -",
+   "Ethernet0/0/11 hybrid pvid=1 -",
+   "Ethernet0/0/12 hybrid pvid=1 -",
+   "Ethernet0/0/13 hybrid pvid=1 -",
+   "Ethernet0/0/14 hybrid pvid=1 -",
+   "Ethernet0/0/15 hybrid pvid=1 -",
+   "Ethernet0/0/16 hybrid pvid=1 -",
+   "Ethernet0/0/17 hybrid pvid=1 -",
+   "Ethernet0/0/18 hybrid pvid=1 -",
+   "Ethernet0/0/19 hybrid pvid=1 -",
+   "Ethernet0/0/20 hybrid pvid=1 -",
+   "Ethernet0/0/21 hybrid pvid=1 -",
+   "Ethernet0/0/22 hybrid pvid=1 -",
+   "GigabitEthernet0/0/1 hybrid pvid=1 -",
+   "GigabitEthernet0/0/2 hybrid pvid=1 -"
+  ]
+ },
+ "2004": {
+  "sysname": "sysname LSW4",
+  "ports": [
+   "Ethernet0/0/1 trunk pvid=1 1 20",
+   "Ethernet0/0/2 trunk pvid=1 1 20",
+   "Ethernet0/0/3 access pvid=20 -",
+   "Ethernet0/0/4 hybrid pvid=1 -",
+   "Ethernet0/0/5 hybrid pvid=1 -",
+   "Ethernet0/0/6 hybrid pvid=1 -",
+   "Ethernet0/0/7 hybrid pvid=1 -",
+   "Ethernet0/0/8 hybrid pvid=1 -",
+   "Ethernet0/0/9 hybrid pvid=1 -",
+   "Ethernet0/0/10 hybrid pvid=1 -",
+   "Ethernet0/0/11 hybrid pvid=1 -",
+   "Ethernet0/0/12 hybrid pvid=1 -",
+   "Ethernet0/0/13 hybrid pvid=1 -",
+   "Ethernet0/0/14 hybrid pvid=1 -",
+   "Ethernet0/0/15 hybrid pvid=1 -",
+   "Ethernet0/0/16 hybrid pvid=1 -",
+   "Ethernet0/0/17 hybrid pvid=1 -",
+   "Ethernet0/0/18 hybrid pvid=1 -",
+   "Ethernet0/0/19 hybrid pvid=1 -",
+   "Ethernet0/0/20 hybrid pvid=1 -",
+   "Ethernet0/0/21 hybrid pvid=1 -",
+   "Ethernet0/0/22 hybrid pvid=1 -",
+   "GigabitEthernet0/0/1 hybrid pvid=1 -",
+   "GigabitEthernet0/0/2 hybrid pvid=1 -"
+  ]
+ },
+ "2005": {
+  "sysname": "sysname LSW13",
+  "ports": [
+   "Ethernet0/0/1 trunk pvid=1 1 30",
+   "Ethernet0/0/2 trunk pvid=1 1 30",
+   "Ethernet0/0/3 access pvid=30 -",
+   "Ethernet0/0/4 hybrid pvid=1 -",
+   "Ethernet0/0/5 hybrid pvid=1 -",
+   "Ethernet0/0/6 hybrid pvid=1 -",
+   "Ethernet0/0/7 hybrid pvid=1 -",
+   "Ethernet0/0/8 hybrid pvid=1 -",
+   "Ethernet0/0/9 hybrid pvid=1 -",
+   "Ethernet0/0/10 hybrid pvid=1 -",
+   "Ethernet0/0/11 hybrid pvid=1 -",
+   "Ethernet0/0/12 hybrid pvid=1 -",
+   "Ethernet0/0/13 hybrid pvid=1 -",
+   "Ethernet0/0/14 hybrid pvid=1 -",
+   "Ethernet0/0/15 hybrid pvid=1 -",
+   "Ethernet0/0/16 hybrid pvid=1 -",
+   "Ethernet0/0/17 hybrid pvid=1 -",
+   "Ethernet0/0/18 hybrid pvid=1 -",
+   "Ethernet0/0/19 hybrid pvid=1 -",
+   "Ethernet0/0/20 hybrid pvid=1 -",
+   "Ethernet0/0/21 hybrid pvid=1 -",
+   "Ethernet0/0/22 hybrid pvid=1 -",
+   "GigabitEthernet0/0/1 hybrid pvid=1 -",
+   "GigabitEthernet0/0/2 hybrid pvid=1 -"
+  ]
+ },
+ "2006": {
+  "sysname": "sysname LSW16",
+  "ports": [
+   "Ethernet0/0/1 trunk pvid=1 1 40",
+   "Ethernet0/0/2 trunk pvid=1 1 40",
+   "Ethernet0/0/3 access pvid=40 -",
+   "Ethernet0/0/4 hybrid pvid=1 -",
+   "Ethernet0/0/5 hybrid pvid=1 -",
+   "Ethernet0/0/6 hybrid pvid=1 -",
+   "Ethernet0/0/7 hybrid pvid=1 -",
+   "Ethernet0/0/8 hybrid pvid=1 -",
+   "Ethernet0/0/9 hybrid pvid=1 -",
+   "Ethernet0/0/10 hybrid pvid=1 -",
+   "Ethernet0/0/11 hybrid pvid=1 -",
+   "Ethernet0/0/12 hybrid pvid=1 -",
+   "Ethernet0/0/13 hybrid pvid=1 -",
+   "Ethernet0/0/14 hybrid pvid=1 -",
+   "Ethernet0/0/15 hybrid pvid=1 -",
+   "Ethernet0/0/16 hybrid pvid=1 -",
+   "Ethernet0/0/17 hybrid pvid=1 -",
+   "Ethernet0/0/18 hybrid pvid=1 -",
+   "Ethernet0/0/19 hybrid pvid=1 -",
+   "Ethernet0/0/20 hybrid pvid=1 -",
+   "Ethernet0/0/21 hybrid pvid=1 -",
+   "Ethernet0/0/22 hybrid pvid=1 -",
+   "GigabitEthernet0/0/1 hybrid pvid=1 -",
+   "GigabitEthernet0/0/2 hybrid pvid=1 -"
+  ]
+ },
+ "2007": {
+  "sysname": "sysname LSW6",
+  "ports": [
+   "Ethernet0/0/1 access pvid=100 -",
+   "Ethernet0/0/2 access pvid=100 -",
+   "Ethernet0/0/3 trunk pvid=1 1 100",
+   "Ethernet0/0/4 trunk pvid=1 1 100",
+   "Ethernet0/0/5 hybrid pvid=1 -",
+   "Ethernet0/0/6 hybrid pvid=1 -",
+   "Ethernet0/0/7 hybrid pvid=1 -",
+   "Ethernet0/0/8 hybrid pvid=1 -",
+   "Ethernet0/0/9 hybrid pvid=1 -",
+   "Ethernet0/0/10 hybrid pvid=1 -",
+   "Ethernet0/0/11 hybrid pvid=1 -",
+   "Ethernet0/0/12 hybrid pvid=1 -",
+   "Ethernet0/0/13 hybrid pvid=1 -",
+   "Ethernet0/0/14 hybrid pvid=1 -",
+   "Ethernet0/0/15 hybrid pvid=1 -",
+   "Ethernet0/0/16 hybrid pvid=1 -",
+   "Ethernet0/0/17 hybrid pvid=1 -",
+   "Ethernet0/0/18 hybrid pvid=1 -",
+   "Ethernet0/0/19 hybrid pvid=1 -",
+   "Ethernet0/0/20 hybrid pvid=1 -",
+   "Ethernet0/0/21 hybrid pvid=1 -",
+   "Ethernet0/0/22 hybrid pvid=1 -",
+   "GigabitEthernet0/0/1 hybrid pvid=1 -",
+   "GigabitEthernet0/0/2 hybrid pvid=1 -"
+  ]
+ }
+}

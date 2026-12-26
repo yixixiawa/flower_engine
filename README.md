@@ -1,6 +1,6 @@
-# Agent-Rag-MCP-startup
+# flower_engine
 
-NetworkClaw 前身项目：本地 LLM（llama.cpp + Qwen）+ ChromaDB RAG 知识库 + MCP 工具链。
+flower_engine（原 NetworkClaw）：本地 LLM（llama.cpp + Qwen）+ ChromaDB RAG 知识库 + MCP 工具链。
 
 ## 目录结构与职责
 

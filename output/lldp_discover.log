@@ -1,0 +1,136 @@
+[12/24/26 22:56:43] INFO     Starting MCP server               transport.py:242
+                             'Network-Knowledge' with                          
+                             transport 'stdio'                                 
+[12/24/26 22:56:43] INFO     Starting MCP server               transport.py:242
+                             'Network-Vision' with transport                   
+                             'stdio'                                           
+[12/24/26 22:56:43] INFO     Starting MCP server               transport.py:242
+                             'Network-Data-Report' with                        
+                             transport 'stdio'                                 
+[12/24/26 22:56:43] INFO     Starting MCP server               transport.py:242
+                             'Network-Topology-Flood' with                     
+                             transport 'stdio'                                 
+[12/24/26 22:56:43] INFO     Starting MCP server               transport.py:242
+                             'Network-Device-Manual' with                      
+                             transport 'stdio'                                 
+[12/24/26 22:56:44] INFO     Starting MCP server               transport.py:242
+                             'Network-Device-Telnet' with                      
+                             transport 'stdio'                                 
+[12/24/26 22:56:44] INFO     Starting MCP server               transport.py:242
+                             'Network-Workflow' with transport                 
+                             'stdio'                                           
+[12/24/26 22:56:44] INFO     Starting MCP server               transport.py:242
+                             'Network-Device-Serial' with                      
+                             transport 'stdio'                                 
+[12/24/26 22:56:44] INFO     Starting MCP server               transport.py:242
+                             'Network-Topology-Analysis' with                  
+                             transport 'stdio'                                 
+2000 enable=FAIL 8  2026/12/24  [设备报错] 必须据此修正命令，不要原样重发： Error: Wrong parameter found at '^' position.  [排错指引] 按此修改命令，不要原样重发：   - 参数取值非法：检查 VLAN ID 范围（1-4094）、接口编号是否存在、接口类型与后续命令是
+2001 enable=FAIL  ; lldp enable ; quit ———— 回显 ———— $ system-view Enter system view, return user view with Ctrl+Z. $ sysname DEV2001 (无回显) $ lldp enable Info: Global LLDP is alr
+2002 enable=OK GE:OID 1.3.6.1.4.1.2011.5.25.191.3.1 configurations have been changed. The current change number is 5, the change loop count is 0, and the maximum number of rec
+2003 enable=OK GE:OID 1.3.6.1.4.1.2011.5.25.191.3.1 configurations have been changed. The current change number is 5, the change loop count is 0, and the maximum number of rec
+2004 enable=OK OID: 1.0.8802.1.1.2.0.0.1 Neighbor information is changed. (LldpStatsRemTablesInserts=1, LldpStatsRemTablesDeletes=0, LldpStatsRemTablesDrops=0, LldpStatsRemTab
+2005 enable=OK GE:OID 1.3.6.1.4.1.2011.5.25.191.3.1 configurations have been changed. The current change number is 5, the change loop count is 0, and the maximum number of rec
+2006 enable=OK GE:OID 1.3.6.1.4.1.2011.5.25.191.3.1 configurations have been changed. The current change number is 5, the change loop count is 0, and the maximum number of rec
+2007 enable=OK GE:OID 1.3.6.1.4.1.2011.5.25.191.3.1 configurations have been changed. The current change number is 5, the change loop count is 0, and the maximum number of rec
+2008 enable=OK 8:00 DEV2008 LLDP/4/ENABLETRAP:OID: 16777216.50331648.100663296.16777216.67108864.16777216.3674669056.83886080.419430400.2248146944.33554432.16777216 Global LLD
+2009 enable=OK 4432.0.0.16777216 Neighbor information is changed. (LldpStatsRemTablesInserts=16777216, LldpStatsRemTablesDeletes=0, LldpStatsRemTablesDrops=0, LldpStatsRemTabl
+2010 enable=FAIL 3  2026/12/24  [设备报错] 必须据此修正命令，不要原样重发： Error: Wrong parameter found at '^' position.  [排错指引] 按此修改命令，不要原样重发：   - 参数取值非法：检查 VLAN ID 范围（1-4094）、接口编号是否存在、接口类型与后续命令是
+2011 enable=OK GE:OID 1.3.6.1.4.1.2011.5.25.191.3.1 configurations have been changed. The current change number is 5, the change loop count is 0, and the maximum number of rec
+2012 enable=FAIL  必须据此修正命令，不要原样重发： Error: Unrecognized command found at '^' position.  [排错指引] 按此修改命令，不要原样重发：   - 命令或视图不对：确认当前在正确视图（接口配置要先 `interface X`），且该型号支持这条命令。可先用 `display 
+2013 enable=OK 6777216 Neighbor information is changed. (LldpStatsRemTablesInserts=16777216, LldpStatsRemTablesDeletes=0, LldpStatsRemTablesDrops=0, LldpStatsRemTablesAgeouts=
+2014 enable=OK 6777216 Neighbor information is changed. (LldpStatsRemTablesInserts=16777216, LldpStatsRemTablesDeletes=0, LldpStatsRemTablesDrops=0, LldpStatsRemTablesAgeouts=
+2015 enable=OK GE:OID 1.3.6.1.4.1.2011.5.25.191.3.1 configurations have been changed. The current change number is 5, the change loop count is 0, and the maximum number of rec
+2016 enable=OK .16777216.33554432.0.0.16777216 Neighbor information is changed. (LldpStatsRemTablesInserts=16777216, LldpStatsRemTablesDeletes=0, LldpStatsRemTablesDrops=0, Ll
+2017 enable=OK 4432.0.0.16777216 Neighbor information is changed. (LldpStatsRemTablesInserts=16777216, LldpStatsRemTablesDeletes=0, LldpStatsRemTablesDrops=0, LldpStatsRemTabl
+2018 enable=OK 6777216 Neighbor information is changed. (LldpStatsRemTablesInserts=16777216, LldpStatsRemTablesDeletes=0, LldpStatsRemTablesDrops=0, LldpStatsRemTablesAgeouts=
+2019 enable=OK GE:OID 1.3.6.1.4.1.2011.5.25.191.3.1 configurations have been changed. The current change number is 5, the change loop count is 0, and the maximum number of rec
+2020 enable=FAIL  必须据此修正命令，不要原样重发： Error: Unrecognized command found at '^' position.  [排错指引] 按此修改命令，不要原样重发：   - 命令或视图不对：确认当前在正确视图（接口配置要先 `interface X`），且该型号支持这条命令。可先用 `display 
+waiting 25s for LLDP convergence...
+--- 2000 ---
+    [已执行] 192.168.183.151:2000 执行：display lldp neighbor brief
+    Error: Wrong parameter found at '^' position.
+    Error: Wrong parameter found at '^' position.
+--- 2001 ---
+    [已执行] 192.168.183.151:2001 执行：display lldp neighbor brief
+    GE0/0/1      DEV2007                  Eth0/0/3                  95
+    GE0/0/3      DEV2005                  Eth0/0/1                  96
+    GE0/0/4      DEV2003                  Eth0/0/1                  97
+    GE0/0/5      DEV2004                  Eth0/0/1                  96
+    GE0/0/7      DEV2006                  Eth0/0/1                  96
+--- 2002 ---
+    [已执行] 192.168.183.151:2002 执行：display lldp neighbor brief
+    GE0/0/1      DEV2007                  Eth0/0/4                  120
+    GE0/0/3      DEV2005                  Eth0/0/2                  94
+    GE0/0/4      DEV2003                  Eth0/0/2                  95
+    GE0/0/5      DEV2004                  Eth0/0/2                  94
+    GE0/0/7      DEV2006                  Eth0/0/2                  94
+--- 2003 ---
+    [已执行] 192.168.183.151:2003 执行：display lldp neighbor brief
+    Eth0/0/1     DEV2001                  GE0/0/4                   90
+    Eth0/0/2     DEV2002                  GE0/0/4                   120
+--- 2004 ---
+    [已执行] 192.168.183.151:2004 执行：display lldp neighbor brief
+    Eth0/0/1     DEV2001                  GE0/0/5                   90
+    Eth0/0/2     DEV2002                  GE0/0/5                   118
+--- 2005 ---
+    [已执行] 192.168.183.151:2005 执行：display lldp neighbor brief
+    Eth0/0/1     DEV2001                  GE0/0/3                   114
+    Eth0/0/2     DEV2002                  GE0/0/3                   114
+--- 2006 ---
+    [已执行] 192.168.183.151:2006 执行：display lldp neighbor brief
+    Eth0/0/1     DEV2001                  GE0/0/7                   111
+    Eth0/0/2     DEV2002                  GE0/0/7                   111
+--- 2007 ---
+    [已执行] 192.168.183.151:2007 执行：display lldp neighbor brief
+    Eth0/0/3     DEV2001                  GE0/0/1                   108
+    Eth0/0/4     DEV2002                  GE0/0/1                   108
+--- 2008 ---
+    [已执行] 192.168.183.151:2008 执行：display lldp neighbor brief
+    GE0/0/1      DEV2009                  GE0/0/2                   119
+    GE0/0/2      DEV2016                  GE0/0/0                   99
+--- 2009 ---
+    [已执行] 192.168.183.151:2009 执行：display lldp neighbor brief
+    GE0/0/1      DEV2013                  GE0/0/1                   105
+    GE0/0/2      DEV2008                  GE0/0/1                   105
+--- 2010 ---
+    [已执行] 192.168.183.151:2010 执行：display lldp neighbor brief
+    Error: Wrong parameter found at '^' position.
+    Error: Wrong parameter found at '^' position.
+--- 2011 ---
+    [已执行] 192.168.183.151:2011 执行：display lldp neighbor brief
+--- 2012 ---
+    [已执行] 192.168.183.151:2012 执行：display lldp neighbor brief
+    Error: Unrecognized command found at '^' position.
+    Error: Unrecognized command found at '^' position.
+--- 2013 ---
+    [已执行] 192.168.183.151:2013 执行：display lldp neighbor brief
+    GE0/0/1      DEV2009                  GE0/0/1                   110
+    GE0/0/2      DEV2014                  GE0/0/0                   104
+--- 2014 ---
+    [已执行] 192.168.183.151:2014 执行：display lldp neighbor brief
+    GE0/0/0      DEV2013                  GE0/0/2                   110
+    GE0/0/1      DEV2015                  Eth0/0/1                  119
+--- 2015 ---
+    [已执行] 192.168.183.151:2015 执行：display lldp neighbor brief
+    Eth0/0/1     DEV2014                  GE0/0/1                   115
+--- 2016 ---
+    [已执行] 192.168.183.151:2016 执行：display lldp neighbor brief
+    GE0/0/0      DEV2008                  GE0/0/2                   107
+    GE0/0/1      DEV2017                  GE0/0/0                   101
+--- 2017 ---
+    [已执行] 192.168.183.151:2017 执行：display lldp neighbor brief
+    GE0/0/0      DEV2016                  GE0/0/1                   107
+    GE0/0/1      DEV2018                  GE0/0/0                   102
+--- 2018 ---
+    [已执行] 192.168.183.151:2018 执行：display lldp neighbor brief
+    GE0/0/0      DEV2017                  GE0/0/1                   111
+    GE0/0/1      DEV2019                  Eth0/0/1                  119
+--- 2019 ---
+    [已执行] 192.168.183.151:2019 执行：display lldp neighbor brief
+    Eth0/0/1     DEV2018                  GE0/0/1                   114
+--- 2020 ---
+    [已执行] 192.168.183.151:2020 执行：display lldp neighbor brief
+    Error: Unrecognized command found at '^' position.
+    Error: Unrecognized command found at '^' position.
+saved D:\anyworkspace\python\Flower_engine\output\lldp_scan.json

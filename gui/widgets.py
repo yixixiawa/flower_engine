@@ -139,7 +139,7 @@ def _inline(text: str, inline_css: str, palette: Palette) -> str:
 
 ROLE_META = {
     "user": ("你", "BubbleUser"),
-    "assistant": ("NetworkClaw", "BubbleAI"),
+    "assistant": ("flower_engine", "BubbleAI"),
     "system": ("系统", "BubbleAI"),
     "error": ("错误", "BubbleAI"),
 }
@@ -362,7 +362,7 @@ class WelcomePage(QWidget):
         cl.setContentsMargins(30, 28, 30, 26)
         cl.setSpacing(10)
 
-        badge = QLabel("NetworkClaw")
+        badge = QLabel("flower_engine")
         badge.setObjectName("WelcomeBadge")
         badge.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         cl.addWidget(badge)

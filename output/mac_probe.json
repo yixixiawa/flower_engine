@@ -1,0 +1,11 @@
+{
+ "2001": "[已执行] 192.168.183.151:2001 执行：display mac-address\n———— 回显 ————\n$ display mac-address\n(无回显)\n（已记入 1/1 条历史）",
+ "2002": "[已执行] 192.168.183.151:2002 执行：display mac-address\n———— 回显 ————\n$ display mac-address\n(无回显)\n（已记入 1/1 条历史）",
+ "2003": "[已执行] 192.168.183.151:2003 执行：display mac-address\n———— 回显 ————\n$ display mac-address\n(无回显)\n（已记入 1/1 条历史）",
+ "2004": "[已执行] 192.168.183.151:2004 执行：display mac-address\n———— 回显 ————\n$ display mac-address\n(无回显)\n（已记入 1/1 条历史）",
+ "2005": "[已执行] 192.168.183.151:2005 执行：display mac-address\n———— 回显 ————\n$ display mac-address\n(无回显)\n（已记入 1/1 条历史）",
+ "2006": "[已执行] 192.168.183.151:2006 执行：display mac-address\n———— 回显 ————\n$ display mac-address\n(无回显)\n（已记入 1/1 条历史）",
+ "2007": "[已执行] 192.168.183.151:2007 执行：display mac-address\n———— 回显 ————\n$ display mac-address\n(无回显)\n（已记入 1/1 条历史）",
+ "2008": "[已执行] 192.168.183.151:2008 执行：display mac-address\n———— 回显 ————\n$ display mac-address\n-------------------------------------------------------------------------------\nMAC Address       VLAN/Bridge             Learned-From               Type      \n-------------------------------------------------------------------------------\n\n-------------------------------------------------------------------------------\nTotal items displayed = 0\n（已记入 1/1 条历史）",
+ "2011": "[已执行] 192.168.183.151:2011 执行：display mac-address\n———— 回显 ————\n$ display mac-address\n(无回显)\n（已记入 1/1 条历史）"
+}

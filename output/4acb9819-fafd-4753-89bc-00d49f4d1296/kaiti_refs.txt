@@ -1,0 +1,23 @@
+选题依据(包括项目研究的背景、研究或应用的意义、国内外研究或应用现状，附主要参考文献)
+（一）项目研究背景
+随着云计算、物联网与人工智能技术的快速发展，网络规模持续扩大、设备类型不断增多，高校与企业的网络运维工作正面临前所未有的挑战。华为路由器、交换机等网络设备在我国教育、政务与行业中应用广泛，其配置与管理长期依赖工程师通过命令行（CLI）手工完成。这种方式不仅效率低下、重复劳动多，而且对操作人员的专业水平要求很高，一旦配置失误极易引发网络中断甚至安全事故。与此同时，网络设备配置往往涉及拓扑结构、IP规划、登录口令等敏感信息，难以直接借助公有云大模型完成。
+近年来，以GPT、Qwen为代表的大语言模型（Large Language Model，LLM）在自然语言理解与代码生成方面取得突破，为网络自动化运维提供了新的思路。然而，通用大模型缺乏网络设备的领域知识，容易产生“幻觉”，直接由其下发配置命令存在严重的安全隐患。为此，检索增强生成（Retrieval-Augmented Generation，RAG）[2]技术通过外挂领域知识库为模型提供可靠依据；模型上下文协议（Model Context Protocol，MCP）[6]则为大模型提供了标准化的工具调用接口，使其能够自主查询知识、连接设备并执行命令。将二者结合，并辅以严格的安全管控，是构建可信网络智能运维系统的可行路径。
+在此背景下，本课题以“NetworkClaw”为原型，设计并实现一套面向华为网络设备的智能配置系统。系统采用本地部署的大模型（基于llama.cpp[7]运行Qwen3.5-9B（通义千问系列9B参数开源大模型，经量化后可在本地显存受限环境下运行）量化模型）作为推理核心，配合ChromaDB向量知识库、MCP工具链、命令安全网关与拓扑自动发现模块，实现“自然语言输入—知识检索—工具调用—安全裁决—设备配置—结果反馈”的完整闭环，并可在离线环境下独立运行。
+（二）研究的意义
+1.降低网络运维门槛、提升配置效率。系统允许运维人员以自然语言描述需求，由智能体自动完成命令检索、参数填写与设备下发，将原本需要翻阅手册、逐条输入的工作压缩为一次对话，显著降低对专家经验的依赖，提高配置效率与一致性。
+2.保障设备操作安全。通过在模型与设备之间设置命令安全网关，对每一条命令进行“允许／需确认／拦截”三级裁决，并对破坏性命令（如undo、reboot、erase等）无条件拦截，从机制上避免大模型误操作造成的网络故障，这是智能运维系统能否落地应用的关键。
+3.保护数据隐私、适配内网环境。系统的推理与知识库均在本地运行，设备拓扑、口令与配置信息不出内网，能够满足涉密与离线场景对数据安全的要求。
+4.沉淀可复用的知识资产。系统将设备知识、命令模板、实验文档与运行日志统一纳入知识库，并借助LoRA/QLoRA微调[3]形成领域模型，为后续网络智能运维研究提供数据与范式参考。
+（三）国内外研究或应用现状
+国外方面，网络智能化运维研究起步较早。以意图驱动网络（Intent-Based Networking，IBN）为代表，Cisco的DNA Center、Juniper的Mist等商业平台已能基于策略自动下发配置；学术界则聚焦于将大模型引入网络管理，提出 NetGPT 等网络大模型，并广泛研究ReAct[1]等“推理—行动”智能体范式与Toolformer[4]等工具调用方法。2024年Anthropic发布MCP协议，为模型与外部工具、数据源的标准化交互提供了统一规范，迅速被业界采纳。RAG技术以及LangChain、LlamaIndex等框架，也为知识增强提供了成熟工具。
+国内方面，华为推出iMaster NCE与网络自动驾驶（ADN）解决方案，在意图驱动与自动化运维方面走在前列；高校与研究机构近年来围绕网络运维大模型、知识图谱、RAG应用开展了大量研究，在智能问答、故障定位等方向取得进展。但总体来看，现有成果多面向大型云化平台，部署成本较高，且对数据外传存在顾虑。
+综观国内外研究，仍存在以下不足：一是通用大模型缺乏网络设备领域知识，容易出现“知识幻觉”，生成的命令不可直接使用；二是缺乏针对大模型下发命令的安全控制机制，难以保证操作安全；三是多数方案依赖云端算力与网络，难以在离线内网环境中部署；四是缺少“知识库—设备—反馈”的数据闭环，模型能力无法持续进化。本课题针对上述问题，采用“本地模型＋RAG＋MCP＋安全网关”的技术组合，构建可离线运行、安全可控、可持续进化的网络设备智能配置系统，具有一定的研究价值与应用前景。
+（四）主要参考文献
+[1] YAO S, ZHAO J, YU D, et al. ReAct: Synergizing Reasoning and Acting in Language Models[EB/OL]. (2022-10-06)[2026-10-16]. https://arxiv.org/abs/2210.03629.
+[2] LEWIS P, PEREZ E, PIKTUS A, et al. Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks[EB/OL]. (2020-05-22)[2026-10-16]. https://arxiv.org/abs/2005.11401.
+[3] HU E J, SHEN Y, WALLIS P, et al. LoRA: Low-Rank Adaptation of Large Language Models[EB/OL]. (2021-06-17)[2026-10-16]. https://arxiv.org/abs/2106.09685.
+[4] SCHICK T, DWIVEDI-YU J, DESSÌ R, et al. Toolformer: Language Models Can Teach Themselves to Use Tools[EB/OL]. (2023-02-09)[2026-10-16]. https://arxiv.org/abs/2302.04761.
+[5] WANG L, MA C, FENG X, et al. A Survey on Large Language Model Based Autonomous Agents[EB/OL]. (2023-03-30)[2026-10-16]. https://arxiv.org/abs/2303.17580.
+[6] Anthropic. Model Context Protocol[EB/OL]. (2024-11-25)[2026-10-16]. https://modelcontextprotocol.io/.
+[7] GERGANOV G. llama.cpp[EB/OL]. (2023-03-01)[2026-10-16]. https://github.com/ggml-org/llama.cpp.
+[8] YLONEN T, LONVICK C. The Secure Shell (SSH) Connection Protocol[S/OL]. (2006-01)[2026-10-16]. https://www.rfc-editor.org/rfc/rfc4254.

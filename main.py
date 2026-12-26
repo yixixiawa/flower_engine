@@ -1,4 +1,4 @@
-"""NetworkClaw 统一启动入口（对话 + MCP 工具 + 设备操作 + 图像识别 + 多模型并行）。
+"""flower_engine 统一启动入口（对话 + MCP 工具 + 设备操作 + 图像识别 + 多模型并行）。
 
 流程：
 1. 加载模型提供方配置（本地 llama-server / DeepSeek 等），按需启动本地服务
@@ -87,7 +87,7 @@ HELP_TEXT = """
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="NetworkClaw 对话入口（RAG + MCP + 设备 + 视觉 + 多模型）")
+    parser = argparse.ArgumentParser(description="flower_engine 对话入口（RAG + MCP + 设备 + 视觉 + 多模型）")
     parser.add_argument("--mode", choices=["agent", "plan"], default="agent",
                         help="启动模式，默认 agent（统一对话入口：模型自主调用工具 + 内置知识检索）"
                              "；plan 为拓扑规划模式（只读探测 + 手册沉淀）")
@@ -140,7 +140,7 @@ def save_session(records: list[tuple[str, str, str]], path: str | None = None) -
     """把会话记录导出为 Markdown"""
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     out = Path(path) if path else LOG_DIR / f"session_{datetime.datetime.now():%Y%m%d_%H%M%S}.md"
-    document = build_document(records, title="NetworkClaw 会话记录")
+    document = build_document(records, title="flower_engine 会话记录")
     return export_markdown(document, out)
 
 

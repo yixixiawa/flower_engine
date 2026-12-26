@@ -1,9 +1,9 @@
 {
   "huawei_devices": {
-    "fingerprint": "88177223900b43def6a7311ce2fcbacf",
-    "count": 2136,
-    "source": "huawei_devices_introduce.txt[instance] + knowledge/experiments/*.md[rule] + data/lab_reports/*.md[history] + data/run_logs/<当前会话>/*.jsonl[history]；设备手册按会话隔离，走 session/<sid>/skill/ 直注提示词，不进索引",
-    "built_at": "2026-10-23 10:43:39"
+    "fingerprint": "2dd4c46fb81c2cb253913fa4df063d15",
+    "count": 809,
+    "source": "huawei_devices_introduce.txt[instance] + knowledge/experiments/*.md[rule] + data/lab_reports/*.md[history] + data/run_logs/<当前会话>/*.jsonl[history]；设备手册按会话隔离，走 session/<sid>/skill/ 直注提示词，不进索引；清洗规则：碎片/纯命令语法/重复块剔除，命令语法以 command_templates.csv 为唯一来源，设备上下文以 SKILL.md 为准（职责分离）",
+    "built_at": "2026-12-24 22:05:03"
   },
   "command_templates": {
     "fingerprint": "6b073583d92aa1a4ad233cf7735330fd",

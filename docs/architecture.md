@@ -1,4 +1,4 @@
-# NetworkClaw 架构
+# flower_engine 架构
 
 一句话：**本地大模型 + RAG + MCP 工具，面向网络设备（华为 eNSP 实验环境）的
 配置代理与批量陪跑系统**。端到端链路：本地/云端 LLM 通过 MCP 工具 Telnet/串口

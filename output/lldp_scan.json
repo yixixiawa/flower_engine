@@ -1,0 +1,128 @@
+{
+ "2000": {
+  "port": 2000,
+  "enabled": false,
+  "neighbor": "[已执行] 192.168.183.151:2000 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\n^\nError: Wrong parameter found at '^' position.\n\n[设备报错] 必须据此修正命令，不要原样重发：\nError: Wrong parameter found at '^' position.\n\n[排错指引] 按此修改命令，不要原样重发：\n  - 参数取值非法：检查 VLAN ID 范围（1-4094）、接口编号是否存在、接口类型与后续命令是否匹配（access 口不能配 trunk 命令）。\n（已记入 1/1 条历史）",
+  "secs": 2.4
+ },
+ "2001": {
+  "port": 2001,
+  "enabled": false,
+  "neighbor": "[已执行] 192.168.183.151:2001 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\nLocal Intf   Neighbor Dev             Neighbor Intf             Exptime\nGE0/0/1      DEV2007                  Eth0/0/3                  95     \nGE0/0/3      DEV2005                  Eth0/0/1                  96     \nGE0/0/4      DEV2003                  Eth0/0/1                  97     \nGE0/0/5      DEV2004                  Eth0/0/1                  96     \nGE0/0/7      DEV2006                  Eth0/0/1                  96\n（已记入 1/1 条历史）",
+  "secs": 2.4
+ },
+ "2002": {
+  "port": 2002,
+  "enabled": true,
+  "neighbor": "[已执行] 192.168.183.151:2002 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\nLocal Intf   Neighbor Dev             Neighbor Intf             Exptime\nGE0/0/1      DEV2007                  Eth0/0/4                  120    \nGE0/0/3      DEV2005                  Eth0/0/2                  94     \nGE0/0/4      DEV2003                  Eth0/0/2                  95     \nGE0/0/5      DEV2004                  Eth0/0/2                  94     \nGE0/0/7      DEV2006                  Eth0/0/2                  94\n（已记入 1/1 条历史）",
+  "secs": 2.5
+ },
+ "2003": {
+  "port": 2003,
+  "enabled": true,
+  "neighbor": "[已执行] 192.168.183.151:2003 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\nLocal Intf   Neighbor Dev             Neighbor Intf             Exptime\nEth0/0/1     DEV2001                  GE0/0/4                   90     \nEth0/0/2     DEV2002                  GE0/0/4                   120\n（已记入 1/1 条历史）",
+  "secs": 2.4
+ },
+ "2004": {
+  "port": 2004,
+  "enabled": true,
+  "neighbor": "[已执行] 192.168.183.151:2004 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\nLocal Intf   Neighbor Dev             Neighbor Intf             Exptime\nEth0/0/1     DEV2001                  GE0/0/5                   90     \nEth0/0/2     DEV2002                  GE0/0/5                   118\n（已记入 1/1 条历史）",
+  "secs": 2.5
+ },
+ "2005": {
+  "port": 2005,
+  "enabled": true,
+  "neighbor": "[已执行] 192.168.183.151:2005 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\nLocal Intf   Neighbor Dev             Neighbor Intf             Exptime\nEth0/0/1     DEV2001                  GE0/0/3                   114    \nEth0/0/2     DEV2002                  GE0/0/3                   114\n（已记入 1/1 条历史）",
+  "secs": 2.4
+ },
+ "2006": {
+  "port": 2006,
+  "enabled": true,
+  "neighbor": "[已执行] 192.168.183.151:2006 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\nLocal Intf   Neighbor Dev             Neighbor Intf             Exptime\nEth0/0/1     DEV2001                  GE0/0/7                   111    \nEth0/0/2     DEV2002                  GE0/0/7                   111\n（已记入 1/1 条历史）",
+  "secs": 2.4
+ },
+ "2007": {
+  "port": 2007,
+  "enabled": true,
+  "neighbor": "[已执行] 192.168.183.151:2007 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\nLocal Intf   Neighbor Dev             Neighbor Intf             Exptime\nEth0/0/3     DEV2001                  GE0/0/1                   108    \nEth0/0/4     DEV2002                  GE0/0/1                   108\n（已记入 1/1 条历史）",
+  "secs": 2.5
+ },
+ "2008": {
+  "port": 2008,
+  "enabled": true,
+  "neighbor": "[已执行] 192.168.183.151:2008 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\nLocal Intf   Neighbor Dev             Neighbor Intf             Exptime\nGE0/0/1      DEV2009                  GE0/0/2                   119    \nGE0/0/2      DEV2016                  GE0/0/0                   99\n（已记入 1/1 条历史）",
+  "secs": 19.5
+ },
+ "2009": {
+  "port": 2009,
+  "enabled": true,
+  "neighbor": "[已执行] 192.168.183.151:2009 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\nLocal Intf   Neighbor Dev             Neighbor Intf             Exptime\nGE0/0/1      DEV2013                  GE0/0/1                   105    \nGE0/0/2      DEV2008                  GE0/0/1                   105\n（已记入 1/1 条历史）",
+  "secs": 13.0
+ },
+ "2010": {
+  "port": 2010,
+  "enabled": false,
+  "neighbor": "[已执行] 192.168.183.151:2010 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\n^\nError: Wrong parameter found at '^' position.\n\n[设备报错] 必须据此修正命令，不要原样重发：\nError: Wrong parameter found at '^' position.\n\n[排错指引] 按此修改命令，不要原样重发：\n  - 参数取值非法：检查 VLAN ID 范围（1-4094）、接口编号是否存在、接口类型与后续命令是否匹配（access 口不能配 trunk 命令）。\n（已记入 1/1 条历史）",
+  "secs": 2.4
+ },
+ "2011": {
+  "port": 2011,
+  "enabled": true,
+  "neighbor": "[已执行] 192.168.183.151:2011 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\nLocal Intf   Neighbor Dev             Neighbor Intf             Exptime\n（已记入 1/1 条历史）",
+  "secs": 2.4
+ },
+ "2012": {
+  "port": 2012,
+  "enabled": false,
+  "neighbor": "[已执行] 192.168.183.151:2012 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\n^\nError: Unrecognized command found at '^' position.\n\n[设备报错] 必须据此修正命令，不要原样重发：\nError: Unrecognized command found at '^' position.\n\n[排错指引] 按此修改命令，不要原样重发：\n  - 命令或视图不对：确认当前在正确视图（接口配置要先 `interface X`），且该型号支持这条命令。可先用 `display current-configuration` 确认。\n（已记入 1/1 条历史）",
+  "secs": 2.4
+ },
+ "2013": {
+  "port": 2013,
+  "enabled": true,
+  "neighbor": "[已执行] 192.168.183.151:2013 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\nLocal Intf   Neighbor Dev             Neighbor Intf             Exptime\nGE0/0/1      DEV2009                  GE0/0/1                   110    \nGE0/0/2      DEV2014                  GE0/0/0                   104\n（已记入 1/1 条历史）",
+  "secs": 15.7
+ },
+ "2014": {
+  "port": 2014,
+  "enabled": true,
+  "neighbor": "[已执行] 192.168.183.151:2014 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\nLocal Intf   Neighbor Dev             Neighbor Intf             Exptime\nGE0/0/0      DEV2013                  GE0/0/2                   110    \nGE0/0/1      DEV2015                  Eth0/0/1                  119\n（已记入 1/1 条历史）",
+  "secs": 21.0
+ },
+ "2015": {
+  "port": 2015,
+  "enabled": true,
+  "neighbor": "[已执行] 192.168.183.151:2015 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\nLocal Intf   Neighbor Dev             Neighbor Intf             Exptime\nEth0/0/1     DEV2014                  GE0/0/1                   115\n（已记入 1/1 条历史）",
+  "secs": 2.4
+ },
+ "2016": {
+  "port": 2016,
+  "enabled": true,
+  "neighbor": "[已执行] 192.168.183.151:2016 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\nLocal Intf   Neighbor Dev             Neighbor Intf             Exptime\nGE0/0/0      DEV2008                  GE0/0/2                   107    \nGE0/0/1      DEV2017                  GE0/0/0                   101\n（已记入 1/1 条历史）",
+  "secs": 20.6
+ },
+ "2017": {
+  "port": 2017,
+  "enabled": true,
+  "neighbor": "[已执行] 192.168.183.151:2017 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\nLocal Intf   Neighbor Dev             Neighbor Intf             Exptime\nGE0/0/0      DEV2016                  GE0/0/1                   107    \nGE0/0/1      DEV2018                  GE0/0/0                   102\n（已记入 1/1 条历史）",
+  "secs": 20.9
+ },
+ "2018": {
+  "port": 2018,
+  "enabled": true,
+  "neighbor": "[已执行] 192.168.183.151:2018 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\nLocal Intf   Neighbor Dev             Neighbor Intf             Exptime\nGE0/0/0      DEV2017                  GE0/0/1                   111    \nGE0/0/1      DEV2019                  Eth0/0/1                  119\n（已记入 1/1 条历史）",
+  "secs": 20.1
+ },
+ "2019": {
+  "port": 2019,
+  "enabled": true,
+  "neighbor": "[已执行] 192.168.183.151:2019 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\nLocal Intf   Neighbor Dev             Neighbor Intf             Exptime\nEth0/0/1     DEV2018                  GE0/0/1                   114\n（已记入 1/1 条历史）",
+  "secs": 2.4
+ },
+ "2020": {
+  "port": 2020,
+  "enabled": false,
+  "neighbor": "[已执行] 192.168.183.151:2020 执行：display lldp neighbor brief\n———— 回显 ————\n$ display lldp neighbor brief\n^\nError: Unrecognized command found at '^' position.\n\n[设备报错] 必须据此修正命令，不要原样重发：\nError: Unrecognized command found at '^' position.\n\n[排错指引] 按此修改命令，不要原样重发：\n  - 命令或视图不对：确认当前在正确视图（接口配置要先 `interface X`），且该型号支持这条命令。可先用 `display current-configuration` 确认。\n（已记入 1/1 条历史）",
+  "secs": 2.4
+ }
+}

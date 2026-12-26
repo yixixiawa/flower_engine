@@ -45,8 +45,8 @@ SETTINGS_DEFAULTS: dict = {
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog="NetworkClaw", add_help=True,
-                                     description="NetworkClaw 桌面端")
+    parser = argparse.ArgumentParser(prog="flower_engine", add_help=True,
+                                     description="flower_engine 桌面端")
     parser.add_argument("--provider", default=None)
     parser.add_argument("--mode", choices=["agent", "plan", "parallel"], default=None)
     parser.add_argument("--route-mode", choices=["local", "api", "auto"], default=None,
@@ -76,6 +76,7 @@ def load_settings(reset: bool = False) -> dict:
 
     settings = dict(SETTINGS_DEFAULTS)
     if not reset:
+        # QSettings 存储键沿用 NetworkClaw/Desktop，兼容既有用户设置（不随标题改名丢失）
         raw = QSettings("NetworkClaw", "Desktop").value("settings")
         if raw:
             try:
@@ -135,10 +136,10 @@ def run(argv: list[str] | None = None) -> int:
     args = parse_args(list(argv if argv is not None else sys.argv[1:]))
     ensure_user_data(verbose=True)
 
-    app = QApplication.instance() or QApplication([sys.argv[0] if sys.argv else "NetworkClaw"])
-    app.setApplicationName("NetworkClaw")
-    app.setApplicationDisplayName("NetworkClaw")
-    app.setOrganizationName("NetworkClaw")
+    app = QApplication.instance() or QApplication([sys.argv[0] if sys.argv else "flower_engine"])
+    app.setApplicationName("flower_engine")
+    app.setApplicationDisplayName("flower_engine")
+    app.setOrganizationName("flower_engine")
     icon = _app_icon()
     if icon is not None:
         app.setWindowIcon(icon)

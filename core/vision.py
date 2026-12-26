@@ -53,6 +53,27 @@ TOPOLOGY_SYSTEM_PROMPT = """你是资深网络工程师，正在阅读用户提�
 
 # ---------------------------------------------------------------- 图片编码
 
+#: GUI 粘贴落盘目录与拓扑截图目录：模型常只拿到文件名（如 paste-xxx.png），
+#: 这里统一解析，避免 analyze_topology_image 因相对路径不存在而失败。
+PASTED_DIR = BASE_DIR / "data" / "pasted_images"
+TOPOLOGY_IMAGE_DIR = BASE_DIR / "data" / "topology_images"
+
+
+def resolve_image_path(image_path: str | Path) -> Path:
+    """把用户/模型给的图片路径解析为实际文件（原样路径优先，其次常见落盘目录）。"""
+    raw = str(image_path or "").strip()
+    p = Path(raw).expanduser()
+    if p.is_file():
+        return p
+    name = p.name
+    if name:
+        for cand in (PASTED_DIR / name, TOPOLOGY_IMAGE_DIR / name,
+                     BASE_DIR / raw, BASE_DIR / "data" / raw):
+            if cand.is_file():
+                return cand
+    return p
+
+
 def encode_image_data_uri(path: str | Path, max_side: int = MAX_SIDE,
                           quality: int = JPEG_QUALITY) -> tuple[str, dict]:
     """把图片缩放并编码为 data URI，返回 (data_uri, 元信息)"""
@@ -156,7 +177,7 @@ def describe_image(image_path: str | Path, question: str = "",
             f"请改用本地多模态模型：/model local（或让程序自动做多模态桥接）。"
         )
 
-    uri, meta = encode_image_data_uri(image_path, max_side=max_side)
+    uri, meta = encode_image_data_uri(resolve_image_path(image_path), max_side=max_side)
     ask = (question or "").strip() or "请识读这张网络拓扑图，按结构说明设备与链路关系。" + \
           "如果图中还有你无法确认的信息，请明确说明。"
 
@@ -247,15 +268,18 @@ def list_local_images(directory: str | Path | None = None, limit: int = 20) -> l
             p = Path.home() / name
             if p.exists():
                 dirs.append(p)
-        dirs.append(BASE_DIR)
+        # 粘贴图片与拓扑截图优先于项目根（GUI 粘贴的图就在 data/pasted_images）
+        dirs += [PASTED_DIR, TOPOLOGY_IMAGE_DIR, BASE_DIR]
 
     out: list[dict] = []
+    seen: set[str] = set()
     for d in dirs:
         if not d.exists():
             continue
         try:
             for f in sorted(d.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
-                if f.is_file() and f.suffix.lower() in IMAGE_EXTS:
+                if f.is_file() and f.suffix.lower() in IMAGE_EXTS and str(f) not in seen:
+                    seen.add(str(f))
                     out.append({
                         "path": str(f),
                         "name": f.name,

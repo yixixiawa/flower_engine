@@ -28,7 +28,7 @@ from core.providers import Provider, get_provider, vision_capable
 from core.request_context import RequestContext, resolve_session
 from core.vision import VISION_BRIDGE_PREFIX, build_user_content, describe_images
 
-SYSTEM_PROMPT = """你是 NetworkClaw 网络运维助手，服务对象是网络工程师。你可以调用以下工具：
+SYSTEM_PROMPT = """你是 flower_engine 网络运维助手，服务对象是网络工程师。你可以调用以下工具：
 
 【知识类】（双轨知识库：命令模板走规则匹配、设备手册走全文直注，两者都不依赖向量库）
 - query_command_template：按意图检索权威命令模板（规则化精准匹配，支持口语如
@@ -150,7 +150,7 @@ VISION_BRIDGE_PREFIX = VISION_BRIDGE_PREFIX  # 兼容旧引用（实现在 core/
 
 
 # ---------------------------------------------------------------- PLAN 模式
-PLAN_SYSTEM_PROMPT = """你是 NetworkClaw 的拓扑规划助手（PLAN 模式）。你的任务是**为各台设备
+PLAN_SYSTEM_PROMPT = """你是 flower_engine 的拓扑规划助手（PLAN 模式）。你的任务是**为各台设备
 预先准备拓扑信息**，为后续配置对话打底，本轮不做任何配置变更。
 
 目标（按顺序执行，全部是只读操作）：
@@ -442,6 +442,14 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
     hub_tools = hub.openai_tools() if hub is not None else []
     tools = list(hub_tools)
     hub_names = {t["function"]["name"] for t in hub_tools}
+    # 每个工具声明的参数名：可信身份只注入工具 schema 真正接受的键。
+    # 早期实现无条件叠加 session/workspace_id，对 analyze_topology_image /
+    # list_serial_ports 等不声明这些参数的工具会触发 FastMCP/pydantic
+    # "Unexpected keyword argument" 校验错误，导致整类工具必调必败。
+    tool_props = {
+        t["function"]["name"]: ((t["function"].get("parameters") or {}).get("properties") or {})
+        for t in hub_tools
+    }
     if "search_knowledge" not in hub_names:
         tools.append(BUILTIN_SEARCH_KNOWLEDGE)  # 默认挂载（内置兜底）
 
@@ -504,14 +512,25 @@ async def run_agent(query: str, hub, history: list[dict] | None = None,
             # 【工具继承冻结身份】Phase 3：把本轮 RequestContext 的 session /
             # workspace 显式注入工具参数（可信侧，模型无法伪造）。工具侧据此
             # 把设备记忆、命令历史写到正确的作用域，即使 GUI 已切到别的会话。
-            # 模型可以在 args 里写 session/workspace_id，这里一律覆盖。
+            # 模型可以在 args 里写 session/workspace_id，这里一律覆盖；
+            # 但只注入该工具 schema 声明过的参数——未声明的键会被 FastMCP
+            # 参数校验直接拒绝（Unexpected keyword argument），使工具无法调用。
+            props = tool_props.get(name) or {}
             if context is not None:
-                trusted = {**args, "session": sid}
-                if ws_id:
+                # 先剔除模型伪造的身份键（未声明也不得透传），再按 schema 注入。
+                trusted = {k: v for k, v in args.items()
+                           if k not in ("session", "workspace_id")}
+                if "session" in props:
+                    trusted["session"] = sid
+                if ws_id and "workspace_id" in props:
                     trusted["workspace_id"] = ws_id
                 return await hub.call_tool(name, trusted, session=sid)
             if sid:
-                return await hub.call_tool(name, args, session=sid)
+                filtered = {k: v for k, v in args.items()
+                            if k not in ("session", "workspace_id")}
+                if "session" in props:
+                    filtered["session"] = sid
+                return await hub.call_tool(name, filtered, session=sid)
             return await hub.call_tool(name, args)
         if name == "search_knowledge":
             return await asyncio.to_thread(

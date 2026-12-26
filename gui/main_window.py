@@ -412,6 +412,7 @@ class MainWindow(QMainWindow):
         super().__init__(parent)
         self.settings = dict(settings)
         self.palette_ref = get_palette(self.settings.get("theme", "dark"))
+        # QSettings 存储键沿用 NetworkClaw/Desktop，兼容既有用户设置（不随标题改名丢失）
         self.qsettings = QSettings("NetworkClaw", "Desktop")
 
         self.store = SessionStore()
@@ -449,7 +450,7 @@ class MainWindow(QMainWindow):
         self.tools_cache: list[dict] = []
         self.providers_cache: list[dict] = []
 
-        self.setWindowTitle("NetworkClaw · 网络运维智能助手")
+        self.setWindowTitle("flower_engine · 网络运维智能助手")
         self.setMinimumSize(1080, 700)
 
         self._build_ui()
@@ -496,7 +497,7 @@ class MainWindow(QMainWindow):
         self._device_timer.start()
 
         self._show_welcome()
-        self._append_log("NetworkClaw 已启动，正在初始化…\n")
+        self._append_log("flower_engine 已启动，正在初始化…\n")
 
     # ============================================================ 界面搭建
     def _build_ui(self):
@@ -533,7 +534,7 @@ class MainWindow(QMainWindow):
 
         head = QVBoxLayout()
         head.setSpacing(0)
-        title = QLabel("NetworkClaw")
+        title = QLabel("flower_engine")
         title.setObjectName("AppTitle")
         sub = QLabel("RAG · MCP · 设备运维 · 多模型")
         sub.setObjectName("AppSubtitle")

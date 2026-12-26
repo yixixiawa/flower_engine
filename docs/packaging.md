@@ -1,4 +1,4 @@
-# NetworkClaw 打包指南（PyInstaller → exe）
+# flower_engine 打包指南（PyInstaller → exe）
 
 > 一句话：`powershell -ExecutionPolicy Bypass -File .\build_exe.ps1`，
 > 产物在 `dist\NetworkClaw\NetworkClaw.exe`，双击即用。

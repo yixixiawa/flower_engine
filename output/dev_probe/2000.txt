@@ -1,0 +1,24 @@
+### display current-configuration | include sysname
+22:51:16  2026/12/24
+ sysname SRG
+### display interface brief
+22:51:17  2026/12/24
+PHY: Physical
+*down: administratively down
+^down: standby down
+(s): spoofing
+InUti/OutUti: input utility/output utility
+Interface                   PHY   Protocol InUti OutUti   inErrors  outErrors
+GigabitEthernet0/0/0        up    up          0%     0%          0          0
+GigabitEthernet0/0/1        up    down        0%     0%          0          0
+GigabitEthernet0/0/2        up    down        0%     0%          0          0
+GigabitEthernet0/0/3        up    down        0%     0%          0          0
+GigabitEthernet0/0/4        down  down        0%     0%          0          0
+GigabitEthernet0/0/5        up    down        0%     0%          0          0
+GigabitEthernet0/0/6        down  down        0%     0%          0          0
+GigabitEthernet0/0/7        down  down        0%     0%          0          0
+GigabitEthernet0/0/8        down  down        0%     0%          0          0
+NULL0                       up    up(s)       0%     0%          0          0
+### display lldp neighbor brief
+^
+Error: Wrong parameter found at '^' position.

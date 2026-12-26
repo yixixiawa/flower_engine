@@ -401,7 +401,7 @@ def render_markdown(report: dict) -> str:
     lines += [f"- {a}" for a in report["recommendations"]]
 
     lines += ["", "---", "",
-              "本报告由 NetworkClaw 工作流引擎自动生成：失败与未执行步骤不会计入成功；"
+              "本报告由 flower_engine 工作流引擎自动生成：失败与未执行步骤不会计入成功；"
               "配置正文不入报告，敏感值已脱敏。"]
     return "\n".join(lines)
 

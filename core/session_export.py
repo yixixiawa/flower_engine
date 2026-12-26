@@ -20,7 +20,7 @@ class SessionRecord:
 @dataclass
 class SessionDocument:
     sid: str = ""
-    title: str = "NetworkClaw 会话记录"
+    title: str = "flower_engine 会话记录"
     created: str = ""
     updated: str = ""
     records: list[SessionRecord] = field(default_factory=list)
@@ -48,12 +48,12 @@ def normalize_record(record) -> SessionRecord:
     )
 
 
-def build_document(records, *, sid: str = "", title: str = "NetworkClaw 会话记录",
+def build_document(records, *, sid: str = "", title: str = "flower_engine 会话记录",
                    created: str = "", updated: str = "") -> SessionDocument:
     normalized = [normalize_record(record) for record in (records or [])]
     return SessionDocument(
         sid=sid,
-        title=title or "NetworkClaw 会话记录",
+        title=title or "flower_engine 会话记录",
         created=created or _now(),
         updated=updated or (normalized[-1].time if normalized and normalized[-1].time else _now()),
         records=normalized,
